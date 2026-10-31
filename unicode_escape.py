@@ -96,8 +96,12 @@ class UnicodeDecoder(QWidget):
         self.output_edit.setPlainText(decoded)
 
 
-if __name__ == "__main__":
+def main():
     app = QApplication(sys.argv)
     window = UnicodeDecoder()
     window.show()
     sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
