@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Папка с исходными скриптами (где лежат .py файлы)
 SCRIPTS_DIR="$(dirname "$(realpath "$0")")"
@@ -14,20 +14,24 @@ declare -A UTILS_CONFIG=(
     ["book_description_correct"]="--onefile --windowed"
 )
 
-# Функция для выбора утилиты
+# Функция для выбора утилиты по номеру
 select_util() {
-    echo "Доступные утилиты:"
-    for util in "${!UTILS_CONFIG[@]}"; do
-        echo "• $util"
+    echo
+    printf "Доступные утилиты:"
+    for i in "${!UTILS_CONFIG[@]}"; do
+        printf "$((i+1)). $i"
     done
 
-    read -p "Выберите утилиту: " choice
+    read -rp "Выберите номер утилиты: " choice
 
-    if [[ -n "${UTILS_CONFIG[$choice]}" ]]; then
-        echo "Выбрана утилита: $choice"
-        return "$choice"
+    # Проверяем, что выбор корректен
+    if [[ "$choice" =~ ^[0-9]+$ ]] && [[ "$choice" -ge 1 ]] && [[ "$choice" -le ${#UTILS_CONFIG[@]} ]]; then
+        # Получаем имя утилиты по номеру (индекс массива = выбор - 1)
+        util_name=$(printf "%s\n" "${!UTILS_CONFIG[@]}" | sed -n "${choice}p")
+        printf "Выбрана утилита: $util_name"
+        return "$util_name"
     else
-        echo "Некорректный выбор. Попробуйте снова."
+        printf "Некорректный выбор. Попробуйте снова."
         exit 1
     fi
 }
@@ -39,7 +43,7 @@ build_util() {
     local pyinstaller_args="${UTILS_CONFIG[$util_name]}"
 
     if [[ ! -f "$script_path" ]]; then
-        echo "Ошибка: Скрипт $script_path не найден!"
+        printf "Ошибка: Скрипт $script_path не найден!"
         exit 1
     fi
 
@@ -47,14 +51,14 @@ build_util() {
     mkdir -p "$BIN_DIR"
 
     # Собираем с помощью pyinstaller
-    echo "Сборка утилиты $util_name с параметрами: $pyinstaller_args"
+    printf "Сборка утилиты $util_name с параметрами: $pyinstaller_args"
     pyinstaller $pyinstaller_args "$script_path" --name "$util_name" --distpath="$BIN_DIR"
 
     if [[ $? -eq 0 ]]; then
-        echo "Успешно собрана утилита: $util_name"
-        echo "Бинарник сохранён в: $BIN_DIR/$util_name"
+        printf "Успешно собрана утилита: $util_name"
+        printf "Бинарник сохранён в: $BIN_DIR/$util_name"
     else
-        echo "Ошибка сборки!"
+        printf "Ошибка сборки!"
         exit 1
     fi
 }
