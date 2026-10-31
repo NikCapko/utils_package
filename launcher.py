@@ -1,13 +1,13 @@
+#!/home/nikolay/Projects/utils_package/.venv/bin/python
 import subprocess
 import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QIcon, QPalette
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
-    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-UTILS_DIR = Path(__file__).parent
+UTILS_DIR = Path("/home/nikolay/Projects/utils_package/")
 
 # (отображаемое имя, имя файла, [опционально] иконка)
 TOOLS = [
