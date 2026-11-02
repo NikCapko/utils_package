@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 # ---------- Константы ----------
-MIN_FILE_SIZE = 1024  # 1 КБ — минимальный размер сохраняемого файла
+MIN_FILE_SIZE = 1024 * 100  # 100 КБ — минимальный размер сохраняемого файла
 
 # Цвета кнопки "Открыть папку"
 BTN_IDLE_BG = "#2d2d30"
@@ -287,7 +287,7 @@ class MainWindow(QWidget):
         layout.addWidget(self.drop_zone)
 
         self.skip_small_cb = QCheckBox(
-            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (2 КБ)"
+            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (100 КБ)"
         )
         self.skip_small_cb.setChecked(True)
         layout.addWidget(self.skip_small_cb)
