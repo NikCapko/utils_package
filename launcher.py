@@ -23,6 +23,7 @@ TOOLS = [
     ("case_converter", "case_converter.py"),
     ("pdf_image_extractor", "pdf_image_extractor.py"),
     ("unicode_escape", "unicode_escape.py"),
+    ("translit_converter", "translit_converter.py"),
 ]
 
 
