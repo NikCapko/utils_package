@@ -1,15 +1,64 @@
+import json
 import os
+import sys
+from functools import partial
 
 os.environ["PYSTRAY_BACKEND"] = "appindicator"
 
 import subprocess
+from pathlib import Path
 
 import pystray
 from PIL import Image, ImageDraw
 
+CONFIG_PATH = Path(
+    os.environ.get("UTILS_CONFIG", Path(__file__).with_name("utils.json"))
+)
 
-def launch_app(app):
-    subprocess.Popen([app])
+
+def config_path() -> Path:
+    """Путь к конфигу: $UTILS_CONFIG или $XDG_CONFIG_HOME/utils-launcher/utils.json."""
+    env = os.environ.get("UTILS_CONFIG")
+    if env:
+        return Path(env).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")
+    return Path(xdg) / "utils-launcher" / "utils.json"
+
+
+CONFIG_PATH = config_path()
+
+
+def load_config() -> dict:
+    if not CONFIG_PATH.is_file():
+        print(f"Конфиг не найден: {CONFIG_PATH}", file=sys.stderr)
+        print(
+            "Создайте файл, например:\n"
+            "{\n"
+            '  "title": "System Tray Launcher",\n'
+            '  "utils": [\n'
+            '    {"name": "case_converter", "path": "/home/nikolay/bin/utils/case_converter"}\n'
+            "  ]\n"
+            "}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    with CONFIG_PATH.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def reload_config(icon, item):
+    icon.menu = build_menu(load_config())
+    icon.update_menu()
+
+
+def launch_app(app: str) -> None:
+    try:
+        subprocess.Popen([app])
+    except FileNotFoundError:
+        # Можно заменить на pystray-уведомление, но для простоты — в stderr
+        print(f"Не найден исполняемый файл: {app}", file=sys.stderr)
+    except Exception as e:
+        print(f"Ошибка запуска {app}: {e}", file=sys.stderr)
 
 
 def make_icon() -> Image.Image:
@@ -37,35 +86,39 @@ def on_exit(icon, item):
     icon.stop()
 
 
-menu = pystray.Menu(
-    pystray.MenuItem(
-        "book_description_correct",
-        lambda icon, item: launch_app(
-            "/home/nikolay/bin/utils/book_description_correct"
-        ),
-    ),
-    pystray.MenuItem(
-        "case_converter",
-        lambda icon, item: launch_app("/home/nikolay/bin/utils/case_converter"),
-    ),
-    pystray.MenuItem(
-        "pdf_image_extractor",
-        lambda icon, item: launch_app("/home/nikolay/bin/utils/pdf_image_extractor"),
-    ),
-    pystray.MenuItem(
-        "translit_converter",
-        lambda icon, item: launch_app("/home/nikolay/bin/utils/translit_converter"),
-    ),
-    pystray.MenuItem(
-        "unicode_escape",
-        lambda icon, item: launch_app("/home/nikolay/bin/utils/unicode_escape"),
-    ),
-    pystray.MenuItem(
-        "m3u8_downloader",
-        lambda icon, item: launch_app("/home/nikolay/bin/utils/m3u8_downloader"),
-    ),
-    pystray.MenuItem("Exit", on_exit),
-)
+def build_menu(config: dict) -> pystray.Menu:
+    items = []
+    for entry in config.get("utils", []):
+        path = entry["path"]
+        name = entry.get("name") or Path(path).name
+        # Привязываем path через аргумент по умолчанию, чтобы не было late-binding
+        items.append(
+            pystray.MenuItem(
+                name,
+                partial(_launch_cb, path=path),
+            )
+        )
 
-tray = pystray.Icon("Launcher", make_icon(), "System Tray Launcher", menu)
-tray.run()
+    items.append(pystray.Menu.SEPARATOR)
+
+    items.append(pystray.MenuItem("Reload config", reload_config))
+
+    items.append(pystray.Menu.SEPARATOR)
+
+    items.append(pystray.MenuItem("Exit", on_exit))
+    return pystray.Menu(*items)
+
+
+def _launch_cb(icon, item, *, path: str) -> None:
+    launch_app(path)
+
+
+def main() -> None:
+    config = load_config()
+    title = config.get("title", "Utils Tray Launcher")
+    tray = pystray.Icon("Utils Launcher", make_icon(), title, build_menu(config))
+    tray.run()
+
+
+if __name__ == "__main__":
+    main()
