@@ -2,16 +2,21 @@
 import hashlib
 import os
 import sys
+from collections import deque
 from pathlib import Path
 
 import fitz  # PyMuPDF
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QTextEdit,
     QVBoxLayout,
@@ -19,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 # ---------- Константы ----------
-MIN_FILE_SIZE = 1024 * 100  # 100 КБ — минимальный размер сохраняемого файла
+MIN_FILE_SIZE = 1024 * 100 # 100 КБ — минимальный размер сохраняемого файла
 
 # Цвета кнопки "Открыть папку"
 BTN_IDLE_BG = "#2d2d30"
@@ -56,6 +61,25 @@ QTextEdit {{
     padding: 6px;
     color: #c8c8c8;
     selection-background-color: #264f78;
+}}
+QListWidget {{
+    background-color: #1b1b1b;
+    border: 1px solid #3a3a3a;
+    border-radius: 6px;
+    padding: 4px;
+    color: #c8c8c8;
+    outline: none;
+}}
+QListWidget::item {{
+    padding: 6px 8px;
+    border-radius: 4px;
+}}
+QListWidget::item:selected {{
+    background-color: #264f78;
+    color: #ffffff;
+}}
+QListWidget::item:hover {{
+    background-color: #2a2d2e;
 }}
 QPushButton {{
     background-color: {BTN_IDLE_BG};
@@ -111,13 +135,18 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
 """
 
 
+# ---------- Статусы заданий ----------
+STATUS_PENDING = "⏳ ожидает"
+STATUS_RUNNING = "▶ в работе"
+STATUS_DONE = "✅ готово"
+STATUS_FAILED = "❌ ошибка"
+
+
 class ExtractWorker(QThread):
-    """Фоновый поток извлечения изображений."""
+    """Извлекает изображения из одного PDF."""
 
     progress = Signal(str)
-    finished_ok = Signal(
-        int, int, int, str
-    )  # (сохранено, пропущено, дубликатов, папка)
+    finished_ok = Signal(int, int, int, str)  # (saved, skipped, duplicates, output_dir)
     failed = Signal(str)
 
     def __init__(
@@ -224,36 +253,45 @@ class ExtractWorker(QThread):
 
 
 class DropZone(QWidget):
-    """Виджет, принимающий drag-and-drop PDF-файла."""
+    """Принимает drag-and-drop PDF-файлов (можно несколько) или клик для выбора."""
 
-    fileDropped = Signal(str)
+    filesDropped = Signal(list)
 
     def __init__(self):
         super().__init__()
         self.setAcceptDrops(True)
-        self.setMinimumHeight(150)
+        self.setMinimumHeight(120)
 
         layout = QVBoxLayout(self)
-        self.label = QLabel("Перетащите PDF-файл сюда\n\nили нажмите, чтобы выбрать")
+        self.label = QLabel(
+            "Перетащите PDF-файлы сюда (можно несколько)\n\nили нажмите, чтобы выбрать"
+        )
         self.label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.label)
 
     def mousePressEvent(self, event):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Выберите PDF", "", "PDF-файлы (*.pdf)"
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Выберите PDF-файлы", "", "PDF-файлы (*.pdf)"
         )
-        if path:
-            self.fileDropped.emit(path)
+        if paths:
+            self.filesDropped.emit(paths)
+
+    def _pdf_paths(self, event) -> list:
+        result = []
+        if event.mimeData().hasUrls():
+            for u in event.mimeData().urls():
+                p = u.toLocalFile()
+                if p.lower().endswith(".pdf"):
+                    result.append(p)
+        return result
 
     def dragEnterEvent(self, event: QDragEnterEvent):
-        if event.mimeData().hasUrls():
-            urls = event.mimeData().urls()
-            if any(u.toLocalFile().lower().endswith(".pdf") for u in urls):
-                event.acceptProposedAction()
-                self.setProperty("dragActive", True)
-                self.style().unpolish(self)
-                self.style().polish(self)
-                return
+        if self._pdf_paths(event):
+            event.acceptProposedAction()
+            self.setProperty("dragActive", True)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            return
         event.ignore()
 
     def dragLeaveEvent(self, event):
@@ -265,29 +303,35 @@ class DropZone(QWidget):
         self.setProperty("dragActive", False)
         self.style().unpolish(self)
         self.style().polish(self)
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            if path.lower().endswith(".pdf"):
-                self.fileDropped.emit(path)
-                break
+        paths = self._pdf_paths(event)
+        if paths:
+            event.acceptProposedAction()
+            self.filesDropped.emit(paths)
 
 
 class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PDF Image Extractor")
-        self.resize(520, 520)
+        self.resize(620, 700)
+
+        # Очередь: храним пути, а не QListWidgetItem —
+        # так проще управлять статусами и порядком.
+        self.queue: deque[str] = deque()
+        self.current_worker: ExtractWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
+        # Зона drag-and-drop
         self.drop_zone = DropZone()
-        self.drop_zone.fileDropped.connect(self.start_extraction)
+        self.drop_zone.filesDropped.connect(self.enqueue_files)
         layout.addWidget(self.drop_zone)
 
+        # Чекбоксы
         self.skip_small_cb = QCheckBox(
-            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (100 КБ)"
+            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (1 КБ)"
         )
         self.skip_small_cb.setChecked(True)
         layout.addWidget(self.skip_small_cb)
@@ -296,24 +340,45 @@ class MainWindow(QWidget):
         self.dedup_cb.setChecked(True)
         layout.addWidget(self.dedup_cb)
 
+        # Очередь
+        queue_label = QLabel("Очередь обработки:")
+        layout.addWidget(queue_label)
+
+        self.queue_list = QListWidget()
+        self.queue_list.setSelectionMode(QAbstractItemView.NoSelection)
+        self.queue_list.setMinimumHeight(140)
+        layout.addWidget(self.queue_list)
+
+        # Кнопки управления очередью
+        queue_buttons = QHBoxLayout()
+        self.clear_btn = QPushButton("Очистить очередь")
+        self.clear_btn.clicked.connect(self.clear_queue)
+        queue_buttons.addWidget(self.clear_btn)
+
+        self.remove_btn = QPushButton("Удалить выбранное")
+        self.remove_btn.clicked.connect(self.remove_selected)
+        queue_buttons.addWidget(self.remove_btn)
+
+        layout.addLayout(queue_buttons)
+
+        # Лог
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("Здесь появится лог извлечения...")
         layout.addWidget(self.log)
 
+        # Кнопка "Открыть папку"
         self.open_btn = QPushButton("Открыть папку с результатом")
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(self.open_output_dir)
         layout.addWidget(self.open_btn)
 
         self.last_output_dir = None
-        # Устанавливаем стартовое состояние кнопки — idle
         self._set_button_idle()
 
-    # ---------- Управление цветом кнопки ----------
+    # ---------- Управление кнопкой ----------
 
     def _set_button_idle(self):
-        """Стартовый/сброшенный вид: #2d2d30."""
         self.open_btn.setStyleSheet(f"""
             QPushButton {{
                 background-color: {BTN_IDLE_BG};
@@ -337,7 +402,6 @@ class MainWindow(QWidget):
         """)
 
     def _set_button_done(self):
-        """После успешного завершения: #0e639c."""
         self.open_btn.setStyleSheet(f"""
             QPushButton {{
                 background-color: {BTN_DONE_BG};
@@ -361,47 +425,132 @@ class MainWindow(QWidget):
             }}
         """)
 
-    # ---------- Логика ----------
+    # ---------- Работа с очередью ----------
 
-    def start_extraction(self, pdf_path: str):
-        self.log.clear()
-        self.log.append(f"📄 Файл: {pdf_path}")
-        self.open_btn.setEnabled(False)
-        self.last_output_dir = None
-        # Новый запуск — кнопка возвращается к стартовому цвету
-        self._set_button_idle()
+    def enqueue_files(self, paths: list[str]):
+        """Добавляет файлы в очередь (с пропуском уже добавленных и дубликатов путей)."""
+        added = 0
+        for p in paths:
+            resolved = str(Path(p).resolve())
+            if resolved in self.queue:
+                self.log.append(f"↩ уже в очереди: {Path(p).name}")
+                continue
+            if not os.path.isfile(resolved):
+                self.log.append(f"⚠ файл не найден: {p}")
+                continue
+            self.queue.append(resolved)
+            item = QListWidgetItem(f"{STATUS_PENDING}  {Path(resolved).name}")
+            item.setData(Qt.UserRole, resolved)
+            item.setToolTip(resolved)
+            self.queue_list.addItem(item)
+            added += 1
+
+        if added:
+            self.log.append(f"➕ добавлено в очередь: {added}")
+
+        # Если ничего не выполняется — запускаем очередь
+        if self.current_worker is None and self.queue:
+            self._process_next()
+
+    def clear_queue(self):
+        """Очищает ожидающие задания (текущее — не трогаем)."""
+        # Удаляем только не текущие
+        current = self.queue[0] if self.queue else None
+        self.queue.clear()
+        # Перестраиваем список
+        self.queue_list.clear()
+        if current and self.current_worker is not None:
+            self.queue.append(current)
+            item = QListWidgetItem(f"{STATUS_RUNNING}  {Path(current).name}")
+            item.setData(Qt.UserRole, current)
+            item.setToolTip(current)
+            self.queue_list.addItem(item)
+
+    def remove_selected(self):
+        """Удаляет выбранные задания (кроме выполняющегося)."""
+        for item in self.queue_list.selectedItems():
+            path = item.data(Qt.UserRole)
+            if self.current_worker is not None and self.queue and path == self.queue[0]:
+                continue  # текущее задание не удаляем
+            try:
+                self.queue.remove(path)
+            except ValueError:
+                pass
+            self.queue_list.takeItem(self.queue_list.row(item))
+
+    def _update_item_status(self, path: str, status: str):
+        for i in range(self.queue_list.count()):
+            item = self.queue_list.item(i)
+            if item.data(Qt.UserRole) == path:
+                item.setText(f"{status}  {Path(path).name}")
+                return
+
+    def _process_next(self):
+        if not self.queue:
+            self.current_worker = None
+            # Очередь пуста — если последний результат был успешным, кнопка уже в done-состоянии
+            return
+
+        pdf_path = self.queue[0]
+        self._update_item_status(pdf_path, STATUS_RUNNING)
+        self.log.append(f"\n▶ Начало: {Path(pdf_path).name}")
 
         min_size = MIN_FILE_SIZE if self.skip_small_cb.isChecked() else 0
-        self.worker = ExtractWorker(
+        worker = ExtractWorker(
             pdf_path,
             min_size=min_size,
             dedup_enabled=self.dedup_cb.isChecked(),
         )
-        self.worker.progress.connect(lambda s: self.log.append(s))
-        self.worker.finished_ok.connect(self.on_finished)
-        self.worker.failed.connect(self.on_failed)
-        self.worker.start()
+        worker.progress.connect(lambda s: self.log.append(s))
+        worker.finished_ok.connect(self._on_item_finished)
+        worker.failed.connect(self._on_item_failed)
+        self.current_worker = worker
+        worker.start()
 
-    def on_finished(self, saved: int, skipped: int, duplicates: int, output_dir: str):
+    def _on_item_finished(
+        self, saved: int, skipped: int, duplicates: int, output_dir: str
+    ):
+        if not self.queue:
+            return
+        pdf_path = self.queue.popleft()
+        self._remove_item_by_path(pdf_path)
+
         self.last_output_dir = output_dir
         self.open_btn.setEnabled(True)
-        # Успешное завершение — кнопка становится #0e639c
         self._set_button_done()
 
-        if saved == 0 and skipped == 0 and duplicates == 0:
-            self.log.append("\n⚠ Изображений не найдено.")
-        else:
-            self.log.append(
-                f"\n✅ Готово! Сохранено: {saved}, "
-                f"пропущено (мелкие): {skipped}, дубликатов: {duplicates}."
-            )
-        self.log.append(f"📁 Папка: {output_dir}")
+        self.log.append(
+            f"✅ Готово: {Path(pdf_path).name} — сохранено: {saved}, "
+            f"пропущено (мелкие): {skipped}, дубликатов: {duplicates}.\n"
+            f"📁 {output_dir}"
+        )
 
-    def on_failed(self, msg: str):
-        self.log.append(f"\n❌ Ошибка: {msg}")
-        # При ошибке кнопку оставляем в стартовом цвете и неактивной
-        self._set_button_idle()
-        self.open_btn.setEnabled(False)
+        self.current_worker = None
+        self._process_next()
+
+    def _on_item_failed(self, msg: str):
+        if not self.queue:
+            return
+        pdf_path = self.queue.popleft()
+        self._update_item_status(pdf_path, STATUS_FAILED)
+        # Оставляем в списке как ошибочное, но из очереди убираем
+        # (можно оставить для наглядности — но тогда нужно отдельно хранить)
+        self._remove_item_by_path(pdf_path)
+
+        self.log.append(f"❌ Ошибка: {Path(pdf_path).name} — {msg}")
+
+        self.current_worker = None
+        # При ошибке кнопку не делаем «готовой», но продолжаем очередь
+        self._process_next()
+
+    def _remove_item_by_path(self, path: str):
+        for i in range(self.queue_list.count()):
+            item = self.queue_list.item(i)
+            if item.data(Qt.UserRole) == path:
+                self.queue_list.takeItem(i)
+                return
+
+    # ---------- Открытие папки ----------
 
     def open_output_dir(self):
         if self.last_output_dir and os.path.isdir(self.last_output_dir):
