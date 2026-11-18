@@ -3,6 +3,7 @@ import hashlib
 import os
 import sys
 from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import fitz  # PyMuPDF
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 # ---------- Константы ----------
-MIN_FILE_SIZE = 1024 * 100 # 100 КБ — минимальный размер сохраняемого файла
+MIN_FILE_SIZE = 1024 * 100  # 100 КБ — минимальный размер сохраняемого файла
 
 # Цвета кнопки "Открыть папку"
 BTN_IDLE_BG = "#2d2d30"
@@ -142,6 +143,14 @@ STATUS_DONE = "✅ готово"
 STATUS_FAILED = "❌ ошибка"
 
 
+@dataclass
+class Job:
+    path: str
+    min_size: int
+    dedup: bool
+    status: str = STATUS_PENDING
+
+
 class ExtractWorker(QThread):
     """Извлекает изображения из одного PDF."""
 
@@ -230,9 +239,7 @@ class ExtractWorker(QThread):
                         if block.get("type") == 1 and "image" in block:
                             image_bytes = block["image"]
                             ext = block.get("ext") or "png"
-                            filename = (
-                                f"{base_name}_page{page_num + 1}_block{block['number']}.{ext}"
-                            )
+                            filename = f"{base_name}_page{page_num + 1}_block{block['number']}.{ext}"
                             result = self._save_unique(
                                 output_dir, filename, image_bytes, seen_hashes
                             )
@@ -313,25 +320,21 @@ class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PDF Image Extractor")
-        self.resize(620, 700)
+        self.resize(620, 720)
 
-        # Очередь: храним пути, а не QListWidgetItem —
-        # так проще управлять статусами и порядком.
-        self.queue: deque[str] = deque()
+        self.queue: deque[Job] = deque()
         self.current_worker: ExtractWorker | None = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        # Зона drag-and-drop
         self.drop_zone = DropZone()
         self.drop_zone.filesDropped.connect(self.enqueue_files)
         layout.addWidget(self.drop_zone)
 
-        # Чекбоксы
         self.skip_small_cb = QCheckBox(
-            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (1 КБ)"
+            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (100 КБ)"
         )
         self.skip_small_cb.setChecked(True)
         layout.addWidget(self.skip_small_cb)
@@ -340,34 +343,29 @@ class MainWindow(QWidget):
         self.dedup_cb.setChecked(True)
         layout.addWidget(self.dedup_cb)
 
-        # Очередь
-        queue_label = QLabel("Очередь обработки:")
-        layout.addWidget(queue_label)
+        self.queue_label = QLabel("Очередь обработки:")
+        layout.addWidget(self.queue_label)
 
         self.queue_list = QListWidget()
         self.queue_list.setSelectionMode(QAbstractItemView.NoSelection)
         self.queue_list.setMinimumHeight(140)
         layout.addWidget(self.queue_list)
 
-        # Кнопки управления очередью
         queue_buttons = QHBoxLayout()
-        self.clear_btn = QPushButton("Очистить очередь")
-        self.clear_btn.clicked.connect(self.clear_queue)
+        self.clear_btn = QPushButton("Очистить ожидающие")
+        self.clear_btn.clicked.connect(self.clear_pending)
         queue_buttons.addWidget(self.clear_btn)
 
         self.remove_btn = QPushButton("Удалить выбранное")
         self.remove_btn.clicked.connect(self.remove_selected)
         queue_buttons.addWidget(self.remove_btn)
-
         layout.addLayout(queue_buttons)
 
-        # Лог
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("Здесь появится лог извлечения...")
         layout.addWidget(self.log)
 
-        # Кнопка "Открыть папку"
         self.open_btn = QPushButton("Открыть папку с результатом")
         self.open_btn.setEnabled(False)
         self.open_btn.clicked.connect(self.open_output_dir)
@@ -376,7 +374,7 @@ class MainWindow(QWidget):
         self.last_output_dir = None
         self._set_button_idle()
 
-    # ---------- Управление кнопкой ----------
+    # ---------- Кнопка ----------
 
     def _set_button_idle(self):
         self.open_btn.setStyleSheet(f"""
@@ -425,58 +423,75 @@ class MainWindow(QWidget):
             }}
         """)
 
-    # ---------- Работа с очередью ----------
+    # ---------- Очередь ----------
 
     def enqueue_files(self, paths: list[str]):
-        """Добавляет файлы в очередь (с пропуском уже добавленных и дубликатов путей)."""
+        """Добавляет файлы в очередь; настройки фиксируются в момент добавления."""
+        min_size = MIN_FILE_SIZE if self.skip_small_cb.isChecked() else 0
+        dedup = self.dedup_cb.isChecked()
+
         added = 0
         for p in paths:
             resolved = str(Path(p).resolve())
-            if resolved in self.queue:
+            if any(j.path == resolved for j in self.queue):
                 self.log.append(f"↩ уже в очереди: {Path(p).name}")
                 continue
             if not os.path.isfile(resolved):
                 self.log.append(f"⚠ файл не найден: {p}")
                 continue
-            self.queue.append(resolved)
+
+            job = Job(path=resolved, min_size=min_size, dedup=dedup)
+            self.queue.append(job)
             item = QListWidgetItem(f"{STATUS_PENDING}  {Path(resolved).name}")
             item.setData(Qt.UserRole, resolved)
-            item.setToolTip(resolved)
+            item.setToolTip(
+                f"{resolved}\n"
+                f"min_size={min_size} Б, dedup={'on' if dedup else 'off'}"
+            )
             self.queue_list.addItem(item)
             added += 1
 
         if added:
             self.log.append(f"➕ добавлено в очередь: {added}")
+            self._refresh_queue_label()
 
-        # Если ничего не выполняется — запускаем очередь
         if self.current_worker is None and self.queue:
             self._process_next()
 
-    def clear_queue(self):
-        """Очищает ожидающие задания (текущее — не трогаем)."""
-        # Удаляем только не текущие
-        current = self.queue[0] if self.queue else None
+    def clear_pending(self):
+        """Удаляет все ожидающие задания; текущее не трогает."""
+        current = self.queue[0] if self.current_worker and self.queue else None
         self.queue.clear()
-        # Перестраиваем список
         self.queue_list.clear()
-        if current and self.current_worker is not None:
+        if current is not None:
             self.queue.append(current)
-            item = QListWidgetItem(f"{STATUS_RUNNING}  {Path(current).name}")
-            item.setData(Qt.UserRole, current)
-            item.setToolTip(current)
+            item = QListWidgetItem(f"{STATUS_RUNNING}  {Path(current.path).name}")
+            item.setData(Qt.UserRole, current.path)
+            item.setToolTip(current.path)
             self.queue_list.addItem(item)
+        self._refresh_queue_label()
 
     def remove_selected(self):
-        """Удаляет выбранные задания (кроме выполняющегося)."""
         for item in self.queue_list.selectedItems():
             path = item.data(Qt.UserRole)
-            if self.current_worker is not None and self.queue and path == self.queue[0]:
-                continue  # текущее задание не удаляем
-            try:
-                self.queue.remove(path)
-            except ValueError:
-                pass
+            if self.current_worker and self.queue and path == self.queue[0].path:
+                continue
+            for i, job in enumerate(self.queue):
+                if job.path == path:
+                    del self.queue[i]
+                    break
             self.queue_list.takeItem(self.queue_list.row(item))
+        self._refresh_queue_label()
+
+    def _refresh_queue_label(self):
+        pending = sum(1 for j in self.queue if j.status == STATUS_PENDING)
+        running = 1 if self.current_worker else 0
+        if pending == 0 and running == 0:
+            self.queue_label.setText("Очередь обработки: пусто")
+        else:
+            self.queue_label.setText(
+                f"Очередь обработки: {pending} ожидают, {running} в работе"
+            )
 
     def _update_item_status(self, path: str, status: str):
         for i in range(self.queue_list.count()):
@@ -488,18 +503,20 @@ class MainWindow(QWidget):
     def _process_next(self):
         if not self.queue:
             self.current_worker = None
-            # Очередь пуста — если последний результат был успешным, кнопка уже в done-состоянии
+            self._refresh_queue_label()
             return
 
-        pdf_path = self.queue[0]
-        self._update_item_status(pdf_path, STATUS_RUNNING)
-        self.log.append(f"\n▶ Начало: {Path(pdf_path).name}")
+        job = self.queue[0]
+        job.status = STATUS_RUNNING
+        self._update_item_status(job.path, STATUS_RUNNING)
+        self._refresh_queue_label()
 
-        min_size = MIN_FILE_SIZE if self.skip_small_cb.isChecked() else 0
+        self.log.append(f"\n▶ Начало: {Path(job.path).name}")
+
         worker = ExtractWorker(
-            pdf_path,
-            min_size=min_size,
-            dedup_enabled=self.dedup_cb.isChecked(),
+            job.path,
+            min_size=job.min_size,
+            dedup_enabled=job.dedup,
         )
         worker.progress.connect(lambda s: self.log.append(s))
         worker.finished_ok.connect(self._on_item_finished)
@@ -507,40 +524,37 @@ class MainWindow(QWidget):
         self.current_worker = worker
         worker.start()
 
-    def _on_item_finished(
-        self, saved: int, skipped: int, duplicates: int, output_dir: str
-    ):
+    def _on_item_finished(self, saved: int, skipped: int, duplicates: int,
+                          output_dir: str):
         if not self.queue:
             return
-        pdf_path = self.queue.popleft()
-        self._remove_item_by_path(pdf_path)
+        job = self.queue.popleft()
+        self._remove_item_by_path(job.path)
 
         self.last_output_dir = output_dir
         self.open_btn.setEnabled(True)
         self._set_button_done()
 
         self.log.append(
-            f"✅ Готово: {Path(pdf_path).name} — сохранено: {saved}, "
+            f"✅ Готово: {Path(job.path).name} — сохранено: {saved}, "
             f"пропущено (мелкие): {skipped}, дубликатов: {duplicates}.\n"
             f"📁 {output_dir}"
         )
 
         self.current_worker = None
+        self._refresh_queue_label()
         self._process_next()
 
     def _on_item_failed(self, msg: str):
         if not self.queue:
             return
-        pdf_path = self.queue.popleft()
-        self._update_item_status(pdf_path, STATUS_FAILED)
-        # Оставляем в списке как ошибочное, но из очереди убираем
-        # (можно оставить для наглядности — но тогда нужно отдельно хранить)
-        self._remove_item_by_path(pdf_path)
+        job = self.queue.popleft()
+        self._remove_item_by_path(job.path)
 
-        self.log.append(f"❌ Ошибка: {Path(pdf_path).name} — {msg}")
+        self.log.append(f"❌ Ошибка: {Path(job.path).name} — {msg}")
 
         self.current_worker = None
-        # При ошибке кнопку не делаем «готовой», но продолжаем очередь
+        self._refresh_queue_label()
         self._process_next()
 
     def _remove_item_by_path(self, path: str):
