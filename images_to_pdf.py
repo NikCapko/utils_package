@@ -528,8 +528,6 @@ class MainWindow(QWidget):
 
         self.worker: BuildWorker | None = None
         self.last_output: Path | None = None
-        self._name_manual = False
-        self._dir_manual = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
@@ -544,7 +542,6 @@ class MainWindow(QWidget):
         name_row.addWidget(self._field_label("Имя файла:"))
         self.name_edit = QLineEdit()
         self.name_edit.setPlaceholderText("например, скан_документа")
-        self.name_edit.textEdited.connect(self._on_name_edited)
         self.name_edit.textChanged.connect(self._update_preview)
         name_row.addWidget(self.name_edit, 1)
         name_row.addWidget(QLabel(".pdf"))
@@ -555,7 +552,6 @@ class MainWindow(QWidget):
         dir_row.addWidget(self._field_label("Папка:"))
         self.dir_edit = QLineEdit()
         self.dir_edit.setPlaceholderText("папка для сохранения")
-        self.dir_edit.textEdited.connect(self._on_dir_edited)
         self.dir_edit.textChanged.connect(self._update_preview)
         dir_row.addWidget(self.dir_edit, 1)
         self.browse_btn = QPushButton("Обзор…")
@@ -656,12 +652,6 @@ class MainWindow(QWidget):
         label.setFixedWidth(84)
         return label
 
-    def _on_name_edited(self, _text: str):
-        self._name_manual = True
-
-    def _on_dir_edited(self, _text: str):
-        self._dir_manual = True
-
     def _list_paths(self) -> list[str]:
         paths = []
         for i in range(self.image_list.count()):
@@ -736,12 +726,11 @@ class MainWindow(QWidget):
         )
         if directory:
             self.dir_edit.setText(directory)
-            self._dir_manual = True
 
     def add_files(self, paths: list[str]):
         existing = set(self._list_paths())
         was_empty = self.image_list.count() == 0
-        added = 0
+        added_paths: list[str] = []
 
         for raw in paths:
             path = str(Path(raw).resolve())
@@ -761,20 +750,22 @@ class MainWindow(QWidget):
             item.setFlags(item.flags() | Qt.ItemIsDragEnabled)
             self.image_list.addItem(item)
             existing.add(path)
-            added += 1
+            added_paths.append(path)
 
-        if not added:
+        if not added_paths:
             self._update_controls()
             return
 
-        self.log.append(f"➕ добавлено изображений: {added}")
+        self.log.append(f"➕ добавлено изображений: {len(added_paths)}")
 
-        images = self._list_paths()
-        if was_empty and images:
-            if not self._name_manual:
-                self.name_edit.setText(Path(images[0]).stem)
-            if not self._dir_manual:
-                self.dir_edit.setText(str(Path(images[0]).parent))
+        # Подставляем имя PDF и папку по первой картинке новой порции,
+        # но только если поле пустое или список до этого был пуст:
+        # уже введённое имя при добавлении к существующему списку не трогаем.
+        first = added_paths[0]
+        if was_empty or not self.name_edit.text().strip():
+            self.name_edit.setText(Path(first).stem)
+        if was_empty or not self.dir_edit.text().strip():
+            self.dir_edit.setText(str(Path(first).parent))
 
         self._update_controls()
 
@@ -800,6 +791,8 @@ class MainWindow(QWidget):
         )
         if answer == QMessageBox.Yes:
             self.image_list.clear()
+            self.name_edit.clear()
+            self.dir_edit.clear()
             self._update_controls()
 
     def move_selected(self, direction: int):
