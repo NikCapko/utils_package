@@ -9,6 +9,7 @@ BIN_DIR="$HOME/bin/utils"
 # Список доступных утилит (имена файлов без расширения)
 declare -A UTILS_CONFIG=(
     ["pdf_image_extractor"]="--onefile --windowed --collect-data pymupdf"
+    ["images_to_pdf"]="--onefile --windowed --collect-data pymupdf"
     ["unicode_escape"]="--onefile --windowed"
     ["case_converter"]="--onefile --windowed"
     ["book_description_correct"]="--onefile --windowed"

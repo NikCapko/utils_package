@@ -22,6 +22,7 @@ TOOLS = [
     ("book_description_correct", "book_description_correct.py"),
     ("case_converter", "case_converter.py"),
     ("pdf_image_extractor", "pdf_image_extractor.py"),
+    ("images_to_pdf", "images_to_pdf.py"),
     ("unicode_escape", "unicode_escape.py"),
     ("translit_converter", "translit_converter.py"),
 ]
