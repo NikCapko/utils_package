@@ -267,6 +267,8 @@ class DropZone(QWidget):
     def __init__(self):
         super().__init__()
         self.setAcceptDrops(True)
+        # без этого флага QSS не рисует фон и рамку у кастомного QWidget
+        self.setAttribute(Qt.WA_StyledBackground, True)
         self.setMinimumHeight(120)
 
         layout = QVBoxLayout(self)
