@@ -1,7 +1,7 @@
 import re
 import sys
 
-from PySide6.QtGui import QColor, QKeySequence, QPalette, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
 
 # ---------- функции преобразования регистра ----------
 
@@ -68,51 +70,6 @@ CONVERTERS = [
     snake_case,  # snake_case
     kebab_case,  # kebab-case
 ]
-
-
-# ---------- тёмная тема ----------
-
-
-def apply_dark_theme(app: QApplication) -> None:
-    app.setStyle("Fusion")
-    palette = QPalette()
-    palette.setColor(QPalette.ColorRole.Window, QColor(45, 45, 48))
-    palette.setColor(QPalette.ColorRole.WindowText, QColor(224, 224, 224))
-    palette.setColor(QPalette.ColorRole.Base, QColor(30, 30, 33))
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(40, 40, 43))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(50, 50, 54))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(224, 224, 224))
-    palette.setColor(QPalette.ColorRole.Text, QColor(224, 224, 224))
-    palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(110, 110, 115))
-    palette.setColor(QPalette.ColorRole.Button, QColor(53, 53, 58))
-    palette.setColor(QPalette.ColorRole.ButtonText, QColor(224, 224, 224))
-    palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 80, 80))
-    palette.setColor(QPalette.ColorRole.Link, QColor(60, 145, 230))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(60, 145, 230))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    palette.setColor(
-        QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 124)
-    )
-    palette.setColor(
-        QPalette.ColorGroup.Disabled,
-        QPalette.ColorRole.ButtonText,
-        QColor(120, 120, 124),
-    )
-    app.setPalette(palette)
-
-
-ACCENT_BUTTON_STYLE = """
-QPushButton {
-    background-color: #2f7fe0;
-    color: white;
-    font-weight: 600;
-    border: none;
-    border-radius: 6px;
-    padding: 8px 18px;
-}
-QPushButton:hover  { background-color: #3f8ceb; }
-QPushButton:pressed { background-color: #2568b8; }
-"""
 
 
 # ---------- главное окно ----------

@@ -24,117 +24,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from _styles import BUTTON_DONE_STYLE, BUTTON_IDLE_STYLE, apply_dark_theme
+
 # ---------- Константы ----------
 MIN_FILE_SIZE = 1024 * 100  # 100 КБ — минимальный размер сохраняемого файла
-
-# Цвета кнопки "Открыть папку"
-BTN_IDLE_BG = "#2d2d30"
-BTN_DONE_BG = "#0e639c"
-BTN_IDLE_HOVER = "#3a3a3f"
-BTN_DONE_HOVER = "#1177bb"
-BTN_IDLE_PRESSED = "#252526"
-BTN_DONE_PRESSED = "#0b4f7d"
-
-
-DARK_STYLE = f"""
-QWidget {{
-    background-color: #1e1e1e;
-    color: #d4d4d4;
-    font-size: 13px;
-}}
-DropZone {{
-    border: 2px dashed #555;
-    border-radius: 10px;
-    background-color: #252526;
-}}
-DropZone[dragActive="true"] {{
-    border-color: #3b82f6;
-    background-color: #1e2a3a;
-}}
-DropZone QLabel {{
-    background: transparent;
-    color: #9a9a9a;
-}}
-QTextEdit {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 6px;
-    padding: 6px;
-    color: #c8c8c8;
-    selection-background-color: #264f78;
-}}
-QListWidget {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 6px;
-    padding: 4px;
-    color: #c8c8c8;
-    outline: none;
-}}
-QListWidget::item {{
-    padding: 6px 8px;
-    border-radius: 4px;
-}}
-QListWidget::item:selected {{
-    background-color: #264f78;
-    color: #ffffff;
-}}
-QListWidget::item:hover {{
-    background-color: #2a2d2e;
-}}
-QPushButton {{
-    background-color: {BTN_IDLE_BG};
-    border: 1px solid #3f3f46;
-    border-radius: 6px;
-    padding: 8px 14px;
-    color: #e0e0e0;
-}}
-QPushButton:hover {{
-    background-color: {BTN_IDLE_HOVER};
-    border-color: #4f4f57;
-}}
-QPushButton:pressed {{
-    background-color: {BTN_IDLE_PRESSED};
-}}
-QPushButton:disabled {{
-    background-color: #252526;
-    color: #6a6a6a;
-    border-color: #2f2f33;
-}}
-QCheckBox {{
-    background: transparent;
-    color: #c8c8c8;
-    spacing: 8px;
-}}
-QCheckBox::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #4f4f57;
-    border-radius: 3px;
-    background: #1b1b1b;
-}}
-QCheckBox::indicator:checked {{
-    background: #3b82f6;
-    border-color: #3b82f6;
-}}
-QScrollBar:vertical {{
-    background: #1e1e1e;
-    width: 12px;
-    margin: 0;
-}}
-QScrollBar::handle:vertical {{
-    background: #3c3c3c;
-    min-height: 20px;
-    border-radius: 6px;
-}}
-QScrollBar::handle:vertical:hover {{
-    background: #505050;
-}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0;
-}}
-"""
-
 
 # ---------- Статусы заданий ----------
 STATUS_PENDING = "⏳ ожидает"
@@ -379,51 +272,10 @@ class MainWindow(QWidget):
     # ---------- Кнопка ----------
 
     def _set_button_idle(self):
-        self.open_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {BTN_IDLE_BG};
-                border: 1px solid #3f3f46;
-                border-radius: 6px;
-                padding: 8px 14px;
-                color: #e0e0e0;
-            }}
-            QPushButton:hover {{
-                background-color: {BTN_IDLE_HOVER};
-                border-color: #4f4f57;
-            }}
-            QPushButton:pressed {{
-                background-color: {BTN_IDLE_PRESSED};
-            }}
-            QPushButton:disabled {{
-                background-color: #252526;
-                color: #6a6a6a;
-                border-color: #2f2f33;
-            }}
-        """)
+        self.open_btn.setStyleSheet(BUTTON_IDLE_STYLE)
 
     def _set_button_done(self):
-        self.open_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {BTN_DONE_BG};
-                border: 1px solid #1177bb;
-                border-radius: 6px;
-                padding: 8px 14px;
-                color: #ffffff;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background-color: {BTN_DONE_HOVER};
-                border-color: #1a8ad4;
-            }}
-            QPushButton:pressed {{
-                background-color: {BTN_DONE_PRESSED};
-            }}
-            QPushButton:disabled {{
-                background-color: #252526;
-                color: #6a6a6a;
-                border-color: #2f2f33;
-            }}
-        """)
+        self.open_btn.setStyleSheet(BUTTON_DONE_STYLE)
 
     # ---------- Очередь ----------
 
@@ -580,8 +432,7 @@ class MainWindow(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setStyleSheet(DARK_STYLE)
+    apply_dark_theme(app)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

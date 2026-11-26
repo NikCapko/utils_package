@@ -11,6 +11,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+
 # Таблица транслитерации (латиница -> кириллица)
 TRANSLIT_TABLE = {
     "a": "а",
@@ -134,7 +136,6 @@ class TranslitApp(QWidget):
         self.setWindowTitle("Транслитератор Лат → Кир")
         self.resize(600, 700)
         self._setup_ui()
-        self._apply_dark_theme()
 
     def _setup_ui(self):
         main_layout = QVBoxLayout(self)
@@ -143,8 +144,8 @@ class TranslitApp(QWidget):
 
         # Заголовок
         title = QLabel("Транслитерация: латиница → кириллица")
+        title.setObjectName("title")
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet("font-size: 16px; font-weight: bold; padding: 5px;")
         main_layout.addWidget(title)
 
         # Верхнее поле — ввод (латиница)
@@ -158,9 +159,7 @@ class TranslitApp(QWidget):
         button_layout = QHBoxLayout()
         self.translit_button = QPushButton("↓ Транслитерировать ↓")
         self.translit_button.setFixedHeight(45)
-        self.translit_button.setStyleSheet(
-            "QPushButton { font-size: 15px; font-weight: bold; }"
-        )
+        self.translit_button.setStyleSheet(ACCENT_BUTTON_STYLE)
         self.translit_button.clicked.connect(self._on_transliterate)
         button_layout.addStretch(1)
         button_layout.addWidget(self.translit_button, 3)
@@ -179,46 +178,10 @@ class TranslitApp(QWidget):
         result = transliterate(text)
         self.output_edit.setPlainText(result)
 
-    def _apply_dark_theme(self):
-        dark_stylesheet = """
-        QWidget {
-            background-color: #2b2b2b;
-            color: #e6e6e6;
-            font-size: 14px;
-        }
-        QLabel {
-            color: #dcdcdc;
-            background-color: transparent;
-        }
-        QTextEdit {
-            background-color: #1e1e1e;
-            color: #f0f0f0;
-            border: 1px solid #3c3c3c;
-            border-radius: 6px;
-            padding: 6px;
-            selection-background-color: #3a6ea5;
-        }
-        QTextEdit:focus {
-            border: 1px solid #5a8fd1;
-        }
-        QPushButton {
-            background-color: #3a6ea5;
-            color: #ffffff;
-            border: none;
-            border-radius: 8px;
-        }
-        QPushButton:hover {
-            background-color: #4a7fb5;
-        }
-        QPushButton:pressed {
-            background-color: #2c5680;
-        }
-        """
-        self.setStyleSheet(dark_stylesheet)
-
 
 def main():
     app = QApplication(sys.argv)
+    apply_dark_theme(app)
     window = TranslitApp()
     window.show()
     sys.exit(app.exec())

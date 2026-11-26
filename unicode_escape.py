@@ -11,55 +11,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+
 
 class UnicodeDecoder(QWidget):
     def __init__(self):
         super().__init__()
-        self.setStyleSheet("""
-            QWidget {
-                background-color: #2b2b2b;
-                color: #e0e0e0;
-            }
-            QTextEdit {
-                font-size: 14px;
-                background-color: #1e1e1e;
-                border: 1px solid #444;
-                border-radius: 4px;
-                padding: 4px;
-            }
-            QPushButton {
-                background-color: #3a3a3a;
-                border: 1px solid #555;
-                border-radius: 6px;
-                padding: 8px;
-            }
-            QPushButton:hover {
-                background-color: #4a4a4a;
-            }
-            QPushButton:pressed {
-                background-color: #2a2a2a;
-            }
-            QLabel {
-                font-weight: bold;
-            }
-            QScrollBar:vertical {
-                background: #1e1e1e;
-                width: 12px;
-                margin: 0;
-            }
-            QScrollBar::handle:vertical {
-                background: #3c3c3c;
-                min-height: 20px;
-                border-radius: 6px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: #505050;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
-            }
-        """)
-
         self.setWindowTitle("Unicode Decoder")
         self.resize(500, 550)
 
@@ -72,6 +29,7 @@ class UnicodeDecoder(QWidget):
         # Кнопка по центру
         self.convert_btn = QPushButton("↓ Декодировать ↓")
         self.convert_btn.setFixedHeight(40)
+        self.convert_btn.setStyleSheet(ACCENT_BUTTON_STYLE)
         self.convert_btn.clicked.connect(self.convert)
 
         # Нижнее поле вывода
@@ -98,6 +56,7 @@ class UnicodeDecoder(QWidget):
 
 def main():
     app = QApplication(sys.argv)
+    apply_dark_theme(app)
     window = UnicodeDecoder()
     window.show()
     sys.exit(app.exec())

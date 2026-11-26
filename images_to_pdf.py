@@ -47,6 +47,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from _styles import (
+    ACCENT_BUTTON_STYLE,
+    BUTTON_DONE_STYLE,
+    BUTTON_IDLE_STYLE,
+    apply_dark_theme,
+)
+
 # ---------- Константы ----------
 IMAGE_EXTS = {
     ".jpg",
@@ -74,155 +81,6 @@ A4_LANDSCAPE = (842.0, 595.0)
 
 THUMB_HEIGHT = 44
 
-BTN_IDLE_BG = "#2d2d30"
-BTN_DONE_BG = "#0e639c"
-BTN_IDLE_HOVER = "#3a3a3f"
-BTN_DONE_HOVER = "#1177bb"
-BTN_IDLE_PRESSED = "#252526"
-BTN_DONE_PRESSED = "#0b4f7d"
-
-ACCENT_BUTTON_STYLE = """
-QPushButton {
-    background-color: #2f7fe0;
-    color: white;
-    font-weight: 600;
-    border: 1px solid #2f7fe0;
-    border-radius: 6px;
-    padding: 9px 16px;
-}
-QPushButton:hover  { background-color: #3f8ceb; border-color: #3f8ceb; }
-QPushButton:pressed { background-color: #2568b8; border-color: #2568b8; }
-QPushButton:disabled {
-    background-color: #252526;
-    color: #6a6a6a;
-    border-color: #2f2f33;
-}
-"""
-
-DARK_STYLE = f"""
-QWidget {{
-    background-color: #1e1e1e;
-    color: #d4d4d4;
-    font-size: 13px;
-}}
-DropZone {{
-    border: 2px dashed #555;
-    border-radius: 10px;
-    background-color: #252526;
-}}
-DropZone[dragActive="true"] {{
-    border-color: #3b82f6;
-    background-color: #1e2a3a;
-}}
-DropZone QLabel {{
-    background: transparent;
-    color: #9a9a9a;
-}}
-QLabel#hint {{
-    color: #8a8a8a;
-    font-size: 12px;
-}}
-QLineEdit {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 6px;
-    padding: 7px 9px;
-    color: #e0e0e0;
-    selection-background-color: #264f78;
-}}
-QLineEdit:focus {{
-    border-color: #3b82f6;
-}}
-QTextEdit {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 6px;
-    padding: 6px;
-    color: #c8c8c8;
-    selection-background-color: #264f78;
-}}
-QListWidget {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 6px;
-    padding: 4px;
-    color: #c8c8c8;
-    outline: none;
-}}
-QListWidget::item {{
-    padding: 4px 8px;
-    border-radius: 4px;
-}}
-QListWidget::item:selected {{
-    background-color: #264f78;
-    color: #ffffff;
-}}
-QListWidget::item:hover {{
-    background-color: #2a2d2e;
-}}
-QPushButton {{
-    background-color: {BTN_IDLE_BG};
-    border: 1px solid #3f3f46;
-    border-radius: 6px;
-    padding: 8px 14px;
-    color: #e0e0e0;
-}}
-QPushButton:hover {{
-    background-color: {BTN_IDLE_HOVER};
-    border-color: #4f4f57;
-}}
-QPushButton:pressed {{
-    background-color: {BTN_IDLE_PRESSED};
-}}
-QPushButton:disabled {{
-    background-color: #252526;
-    color: #6a6a6a;
-    border-color: #2f2f33;
-}}
-QRadioButton {{
-    background: transparent;
-    color: #c8c8c8;
-    spacing: 8px;
-}}
-QRadioButton::indicator {{
-    width: 16px;
-    height: 16px;
-    border: 1px solid #4f4f57;
-    border-radius: 8px;
-    background: #1b1b1b;
-}}
-QRadioButton::indicator:checked {{
-    background: #3b82f6;
-    border-color: #3b82f6;
-}}
-QProgressBar {{
-    background-color: #1b1b1b;
-    border: 1px solid #3a3a3a;
-    border-radius: 5px;
-    height: 10px;
-    text-align: center;
-}}
-QProgressBar::chunk {{
-    background-color: #3b82f6;
-    border-radius: 4px;
-}}
-QScrollBar:vertical {{
-    background: #1e1e1e;
-    width: 12px;
-    margin: 0;
-}}
-QScrollBar::handle:vertical {{
-    background: #3c3c3c;
-    min-height: 20px;
-    border-radius: 6px;
-}}
-QScrollBar::handle:vertical:hover {{
-    background: #505050;
-}}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
-    height: 0;
-}}
-"""
 
 
 def human_size(num: int) -> str:
@@ -901,47 +759,11 @@ class MainWindow(QWidget):
     # ---------- Кнопка «Открыть папку» ----------
 
     def _set_open_button_idle(self):
-        self.open_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {BTN_IDLE_BG};
-                border: 1px solid #3f3f46;
-                border-radius: 6px;
-                padding: 8px 14px;
-                color: #e0e0e0;
-            }}
-            QPushButton:hover {{
-                background-color: {BTN_IDLE_HOVER};
-                border-color: #4f4f57;
-            }}
-            QPushButton:pressed {{
-                background-color: {BTN_IDLE_PRESSED};
-            }}
-            QPushButton:disabled {{
-                background-color: #252526;
-                color: #6a6a6a;
-                border-color: #2f2f33;
-            }}
-        """)
+        self.open_btn.setStyleSheet(BUTTON_IDLE_STYLE)
 
     def _set_open_button_done(self):
         self.open_btn.setEnabled(True)
-        self.open_btn.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {BTN_DONE_BG};
-                border: 1px solid #1177bb;
-                border-radius: 6px;
-                padding: 8px 14px;
-                color: #ffffff;
-                font-weight: 600;
-            }}
-            QPushButton:hover {{
-                background-color: {BTN_DONE_HOVER};
-                border-color: #1a8ad4;
-            }}
-            QPushButton:pressed {{
-                background-color: {BTN_DONE_PRESSED};
-            }}
-        """)
+        self.open_btn.setStyleSheet(BUTTON_DONE_STYLE)
 
     def open_output_dir(self):
         if self.last_output and self.last_output.parent.is_dir():
@@ -971,8 +793,7 @@ class MainWindow(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    app.setStyleSheet(DARK_STYLE)
+    apply_dark_theme(app)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

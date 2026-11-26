@@ -2,7 +2,7 @@ import re
 import sys
 
 from PySide6.QtCore import QRect, QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -13,51 +13,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-DARK_STYLESHEET = """
-QMainWindow, QWidget {
-    background-color: #1e1e1e;
-    color: #d4d4d4;
-}
-QPlainTextEdit {
-    background-color: #252526;
-    color: #d4d4d4;
-    border: 1px solid #3c3c3c;
-    selection-background-color: #264f78;
-    font-family: "Consolas", "Courier New", monospace;
-    font-size: 13px;
-    padding: 4px;
-}
-QPushButton {
-    background-color: #0e639c;
-    color: #ffffff;
-    border: none;
-    border-radius: 4px;
-    padding: 8px 16px;
-    font-size: 14px;
-}
-QPushButton:hover {
-    background-color: #1177bb;
-}
-QPushButton:pressed {
-    background-color: #0a4d7a;
-}
-QScrollBar:vertical {
-    background: #1e1e1e;
-    width: 12px;
-    margin: 0;
-}
-QScrollBar::handle:vertical {
-    background: #3c3c3c;
-    min-height: 20px;
-    border-radius: 6px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #505050;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0;
-}
-"""
+from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
 
 
 class LineNumberArea(QWidget):
@@ -126,7 +82,7 @@ class CodeEditor(QPlainTextEdit):
 
     def line_number_area_paint_event(self, event):
         painter = QPainter(self.line_number_area)
-        painter.fillRect(event.rect(), QColor("#1e1e1e"))
+        painter.fillRect(event.rect(), QColor("#252526"))
 
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
@@ -174,11 +130,9 @@ class MainWindow(QMainWindow):
         # Кнопка "Исправить"
         self.fix_button = QPushButton("Исправить")
         self.fix_button.setMinimumHeight(40)
+        self.fix_button.setStyleSheet(ACCENT_BUTTON_STYLE)
         self.fix_button.clicked.connect(self.fix_text)
         layout.addWidget(self.fix_button)
-
-        # Тёмная тема
-        self.setStyleSheet(DARK_STYLESHEET)
 
     def fix_text(self):
         text = self.text_edit.toPlainText()
@@ -196,19 +150,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-
-    # Тёмная палитра (для элементов, не покрытых stylesheet)
-    palette = QPalette()
-    palette.setColor(QPalette.Window, QColor("#1e1e1e"))
-    palette.setColor(QPalette.WindowText, QColor("#d4d4d4"))
-    palette.setColor(QPalette.Base, QColor("#252526"))
-    palette.setColor(QPalette.Text, QColor("#d4d4d4"))
-    palette.setColor(QPalette.Button, QColor("#0e639c"))
-    palette.setColor(QPalette.ButtonText, QColor("#ffffff"))
-    palette.setColor(QPalette.Highlight, QColor("#264f78"))
-    palette.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-    app.setPalette(palette)
-
+    apply_dark_theme(app)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())
