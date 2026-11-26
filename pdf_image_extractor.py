@@ -229,12 +229,12 @@ class MainWindow(QWidget):
         layout.addWidget(self.drop_zone)
 
         self.skip_small_cb = QCheckBox(
-            f"Пропускать файлы меньше {MIN_FILE_SIZE} Б (100 КБ)"
+            f"Исключать файлы меньше {MIN_FILE_SIZE} Б (100 КБ)"
         )
         self.skip_small_cb.setChecked(True)
         layout.addWidget(self.skip_small_cb)
 
-        self.dedup_cb = QCheckBox("Пропускать дубликаты изображений")
+        self.dedup_cb = QCheckBox("Исключать дубликаты изображений")
         self.dedup_cb.setChecked(True)
         layout.addWidget(self.dedup_cb)
 
