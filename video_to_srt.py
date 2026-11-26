@@ -626,12 +626,19 @@ class MainWindow(QWidget):
         if self.closing:
             QTimer.singleShot(0, self.close)
 
-    @staticmethod
-    def _cleanup_temp(process_id: int):
+    def _cleanup_temp(self, process_id: int):
         """Убирает временные папки, если воркер не успел сам."""
-        root = Path(tempfile.gettempdir())
-        for path in root.glob(f"whisper_srt_{process_id}_*"):
-            shutil.rmtree(path, ignore_errors=True)
+        roots = {Path(tempfile.gettempdir())}
+        roots.update(Path(path).parent for path in self._paths())
+        patterns = (
+            f".whisper_srt_{process_id}_*",
+            f"whisper_srt_{process_id}_*",
+        )
+        for root in roots:
+            for pattern in patterns:
+                for path in root.glob(pattern):
+                    if path.is_dir():
+                        shutil.rmtree(path, ignore_errors=True)
 
     def cancel(self):
         if self.proc is None or self.proc.state() == QProcess.NotRunning:
