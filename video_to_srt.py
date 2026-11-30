@@ -368,18 +368,27 @@ class MainWindow(QWidget):
             self._update_controls()
 
     def clear_videos(self):
-        if not self.video_list.count():
-            return
-        answer = QMessageBox.question(
-            self,
-            "Очистить список",
-            "Удалить все видео из списка?",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if answer == QMessageBox.Yes:
+        if self.video_list.count():
+            answer = QMessageBox.question(
+                self,
+                "Очистить список",
+                "Удалить все видео из списка, сбросить прогресс "
+                "и очистить лог?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
             self.video_list.clear()
-            self._update_controls()
+
+        self.results.clear()
+        self.errors.clear()
+        self.last_output = None
+        self.progress.setValue(0)
+        self.status_label.setText("Готово к работе")
+        self.log.clear()
+        self._set_open_button_idle()
+        self._update_controls()
 
     # ---------- Запуск ----------
 
