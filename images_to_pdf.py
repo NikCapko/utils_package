@@ -3,7 +3,7 @@
 
 Повторяет логику скриптов Nautilus:
   * «Join Images to Pdf»  — объединение изображений через ImageMagick;
-  * «Compress pdf»        — сжатие через Ghostscript (/ebook, 150 dpi);
+  * «Compress pdf»        — сжатие через Ghostscript (/printer, 300 dpi);
   * «Resize pdf to A4»    — подгонка страниц под A4.
 
 Подгонка под A4 сделана через PyMuPDF: Ghostscript при -dPDFFitPage
@@ -178,17 +178,20 @@ def run_ghostscript(src: Path, dst: Path, compress: bool) -> None:
 
     if compress:
         # nautilus_scripts/Compress pdf
+        # Разрешение изображений задаёт пресет: /ebook даёт 150 dpi, /printer —
+        # 300 dpi. Ключ -r на изображения не влияет, он только должен
+        # соответствовать пресету.
         cmd = [
             exe,
             "-sDEVICE=pdfwrite",
             "-dCompatibilityLevel=1.4",
-            "-dPDFSETTINGS=/ebook",
+            "-dPDFSETTINGS=/printer",
             "-dNOPAUSE",
             "-dQUIET",
             "-dBATCH",
             "-dDetectDuplicateImages",
             "-dCompressFonts=true",
-            "-r150",
+            "-r300",
             f"-sOutputFile={dst}",
             str(src),
         ]
@@ -271,7 +274,7 @@ def process_images(
         if mode == MODE_NONE:
             shutil.move(str(joined), str(output))
         elif mode == MODE_COMPRESS:
-            log("Сжатие PDF (Ghostscript /ebook, 150 dpi)…")
+            log("Сжатие PDF (Ghostscript /printer, 300 dpi)…")
             compressed = tmpdir / "compressed.pdf"
             run_ghostscript(joined, compressed, compress=True)
             new_size = compressed.stat().st_size
@@ -428,7 +431,7 @@ class MainWindow(QWidget):
         self.mode_group = QButtonGroup(self)
         modes = [
             (MODE_NONE, "Без изменений"),
-            (MODE_COMPRESS, "Сжать PDF (Ghostscript /ebook, 150 dpi)"),
+            (MODE_COMPRESS, "Сжать PDF (Ghostscript /printer, 300 dpi)"),
             (MODE_A4, "Изменить размер на A4"),
         ]
         for mode_id, title in modes:
