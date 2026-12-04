@@ -26,6 +26,7 @@
 | `pdf_image_extractor.py` | Извлечение изображений из PDF (PyMuPDF, очередь заданий). |
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие, подгонка под A4. |
 | `video_to_srt.py` | GUI для Whisper: видео → `.srt` (ffmpeg + whisper). |
+| `adb_commands.py` | Запуск adb-команд на Android-устройстве: выбор устройства, сохранённые команды. |
 | `launcher.py` | Оконный лаунчер со списком утилит. |
 | `launcher_tray.py` | Трей-лаунчер по JSON-конфигу. |
 | `build_utils.sh` | Основной сборщик (PyInstaller). |
@@ -110,7 +111,7 @@ video_to_srt = --add-data "_whisper_worker.py:."
 
 - Внешние зависимости не ставятся автоматически: `ffmpeg`,
   Ghostscript (`gs`), ImageMagick (`convert`/`magick`), whisper/torch
-  в `/mnt/Projects/whisper/venv`.
+  в `/mnt/Projects/whisper/venv`, `adb` (Android platform-tools).
 - Для `video_to_srt.py` в `build.conf` обязателен
   `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
 - Пути к данным внутри PyInstaller-сборки ищутся через `sys._MEIPASS`

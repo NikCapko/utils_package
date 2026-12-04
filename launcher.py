@@ -28,6 +28,7 @@ TOOLS = [
     ("unicode_escape", "unicode_escape.py"),
     ("translit_converter", "translit_converter.py"),
     ("video_to_srt", "video_to_srt.py"),
+    ("adb_commands", "adb_commands.py"),
 ]
 
 
@@ -36,7 +37,6 @@ class Launcher(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Лаунчер утилит")
-        self.resize(420, 390)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 18)
@@ -64,6 +64,9 @@ class Launcher(QWidget):
 
         layout.addStretch()
         add_theme_toggle(layout)
+
+        # Высота подбирается по содержимому: список утилит может расти.
+        self.resize(420, self.sizeHint().height())
 
     def run_tool(self, filename: str):
         script = UTILS_DIR / filename

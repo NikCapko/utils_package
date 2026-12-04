@@ -207,6 +207,38 @@ QListWidget::item:selected {
 QListWidget::item:hover {
     background-color: $item_hover;
 }
+QTreeWidget {
+    background-color: $field;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 4px;
+    color: $text_soft;
+    outline: none;
+}
+QTreeWidget::item {
+    padding: 4px 8px;
+    border-radius: 4px;
+}
+QTreeWidget::item:hover {
+    background-color: $item_hover;
+}
+QTreeWidget::item:selected {
+    background-color: $selection;
+    color: $selected_text;
+}
+QHeaderView::section {
+    background-color: $panel;
+    color: $text;
+    border: none;
+    border-bottom: 1px solid $border;
+    padding: 6px 8px;
+}
+QSplitter::handle {
+    background-color: $window;
+}
+QSplitter::handle:vertical {
+    height: 6px;
+}
 QPushButton {
     background-color: $button_bg;
     border: 1px solid $button_border;
