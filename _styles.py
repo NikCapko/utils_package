@@ -278,6 +278,22 @@ QScrollBar::handle:vertical:hover {{
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
 }}
+QScrollBar:horizontal {{
+    background-color: #1e1e1e;
+    height: 12px;
+    margin: 0;
+}}
+QScrollBar::handle:horizontal {{
+    background-color: #3c3c3c;
+    min-width: 20px;
+    border-radius: 6px;
+}}
+QScrollBar::handle:horizontal:hover {{
+    background-color: #505050;
+}}
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
+    width: 0;
+}}
 """
 
 
