@@ -13,7 +13,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+from _styles import (
+    accent_button_style,
+    add_theme_toggle,
+    apply_theme,
+    theme_changed,
+    theme_colors,
+)
 
 
 class LineNumberArea(QWidget):
@@ -39,6 +45,9 @@ class CodeEditor(QPlainTextEdit):
 
         self.update_line_number_area_width(0)
         self.highlight_current_line()
+
+        # Цвета подсветки и номеров строк зависят от темы
+        theme_changed.connect(self._on_theme_changed)
 
     def line_number_area_width(self):
         digits = max(2, len(str(max(1, self.blockCount()))))
@@ -69,7 +78,7 @@ class CodeEditor(QPlainTextEdit):
         extra_selections = []
         if not self.isReadOnly():
             selection = QTextEdit.ExtraSelection()
-            selection.format.setBackground(QColor("#2a2d2e"))
+            selection.format.setBackground(QColor(theme_colors()["item_hover"]))
             selection.format.setProperty(
                 selection.format.FullWidthSelection, True
             ) if False else selection.format.setProperty(
@@ -80,9 +89,14 @@ class CodeEditor(QPlainTextEdit):
             extra_selections.append(selection)
         self.setExtraSelections(extra_selections)
 
+    def _on_theme_changed(self, _theme: str):
+        """Перерисовывает подсветку строки и номера строк в новой теме."""
+        self.highlight_current_line()
+        self.line_number_area.update()
+
     def line_number_area_paint_event(self, event):
         painter = QPainter(self.line_number_area)
-        painter.fillRect(event.rect(), QColor("#252526"))
+        painter.fillRect(event.rect(), QColor(theme_colors()["panel"]))
 
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
@@ -91,7 +105,7 @@ class CodeEditor(QPlainTextEdit):
         )
         bottom = top + round(self.blockBoundingRect(block).height())
 
-        painter.setPen(QColor("#858585"))
+        painter.setPen(QColor(theme_colors()["muted"]))
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
                 number = str(block_number + 1)
@@ -130,9 +144,11 @@ class MainWindow(QMainWindow):
         # Кнопка "Исправить"
         self.fix_button = QPushButton("Исправить")
         self.fix_button.setMinimumHeight(40)
-        self.fix_button.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.fix_button.setStyleSheet(accent_button_style())
         self.fix_button.clicked.connect(self.fix_text)
         layout.addWidget(self.fix_button)
+
+        add_theme_toggle(layout)
 
     def fix_text(self):
         text = self.text_edit.toPlainText()
@@ -150,7 +166,7 @@ class MainWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = MainWindow()
     window.show()
     sys.exit(app.exec())

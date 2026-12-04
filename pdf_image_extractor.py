@@ -24,7 +24,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import BUTTON_DONE_STYLE, BUTTON_IDLE_STYLE, apply_dark_theme
+from _styles import (
+    add_theme_toggle,
+    apply_theme,
+    button_done_style,
+    button_idle_style,
+)
 
 # ---------- Константы ----------
 MIN_FILE_SIZE = 1024 * 100  # 100 КБ — минимальный размер сохраняемого файла
@@ -266,16 +271,18 @@ class MainWindow(QWidget):
         self.open_btn.clicked.connect(self.open_output_dir)
         layout.addWidget(self.open_btn)
 
+        add_theme_toggle(layout)
+
         self.last_output_dir = None
         self._set_button_idle()
 
     # ---------- Кнопка ----------
 
     def _set_button_idle(self):
-        self.open_btn.setStyleSheet(BUTTON_IDLE_STYLE)
+        self.open_btn.setStyleSheet(button_idle_style())
 
     def _set_button_done(self):
-        self.open_btn.setStyleSheet(BUTTON_DONE_STYLE)
+        self.open_btn.setStyleSheet(button_done_style())
 
     # ---------- Очередь ----------
 
@@ -432,7 +439,7 @@ class MainWindow(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())

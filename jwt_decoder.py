@@ -23,7 +23,15 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+from _styles import (
+    THEME_DARK,
+    THEME_LIGHT,
+    accent_button_style,
+    add_theme_toggle,
+    apply_theme,
+    current_theme,
+    theme_changed,
+)
 
 # Стандартные временны́е claim'ы и их подписи.
 TIME_CLAIMS = {
@@ -34,12 +42,26 @@ TIME_CLAIMS = {
     "updated_at": "Обновлён",
 }
 
+# Цвета статуса для каждой темы.
 STATUS_COLORS = {
-    "ok": "#4ec9b0",
-    "warning": "#dcdcaa",
-    "error": "#f48771",
-    "muted": "#8a8a8a",
+    THEME_DARK: {
+        "ok": "#4ec9b0",
+        "warning": "#dcdcaa",
+        "error": "#f48771",
+        "muted": "#8a8a8a",
+    },
+    THEME_LIGHT: {
+        "ok": "#0f7b6c",
+        "warning": "#9a6700",
+        "error": "#c62828",
+        "muted": "#6e6e6e",
+    },
 }
+
+
+def status_color(kind: str) -> str:
+    """Цвет статуса для текущей темы."""
+    return STATUS_COLORS[current_theme()][kind]
 
 
 # ---------- декодирование токена ----------
@@ -192,27 +214,27 @@ def _claims_with_time(payload) -> list:
 
 
 def _token_state(payload):
-    """Текст и цвет статуса срока действия токена."""
+    """Текст статуса срока действия токена и ключ цвета ('ok', 'error', ...)."""
     if not isinstance(payload, dict):
-        return "Срок действия определить не удалось", STATUS_COLORS["muted"]
+        return "Срок действия определить не удалось", "muted"
 
     now = datetime.now().timestamp()
     exp = _to_timestamp(payload.get("exp"))
     nbf = _to_timestamp(payload.get("nbf"))
 
     if exp is not None and now >= exp:
-        return f"Токен истёк: {_human_delta(exp - now)}", STATUS_COLORS["error"]
+        return f"Токен истёк: {_human_delta(exp - now)}", "error"
     if nbf is not None and now < nbf:
         return (
             f"Токен ещё не действует: начнёт действовать {_human_delta(nbf - now)}",
-            STATUS_COLORS["warning"],
+            "warning",
         )
     if exp is not None:
         return (
             f"Токен действителен, истекает {_human_delta(exp - now)}",
-            STATUS_COLORS["ok"],
+            "ok",
         )
-    return "Срок действия не указан (нет claim exp)", STATUS_COLORS["muted"]
+    return "Срок действия не указан (нет claim exp)", "muted"
 
 
 def build_time_report(payload) -> str:
@@ -260,7 +282,7 @@ class JwtDecoderWindow(QMainWindow):
         buttons = QHBoxLayout()
 
         self.decode_btn = QPushButton("Разобрать")
-        self.decode_btn.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.decode_btn.setStyleSheet(accent_button_style())
         self.decode_btn.clicked.connect(self.decode)
         buttons.addWidget(self.decode_btn)
 
@@ -278,7 +300,9 @@ class JwtDecoderWindow(QMainWindow):
         self.status_label = QLabel("Токен не разобран")
         self.status_label.setObjectName("status")
         self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet(f"color: {STATUS_COLORS['muted']};")
+        self._status_text = "Токен не разобран"
+        self._status_kind = "muted"
+        self._refresh_status()
         layout.addWidget(self.status_label)
 
         self.tabs = QTabWidget()
@@ -298,6 +322,11 @@ class JwtDecoderWindow(QMainWindow):
         self.copy_btn.clicked.connect(self.copy_current_tab)
         layout.addWidget(self.copy_btn)
 
+        add_theme_toggle(layout)
+
+        # Цвет статуса пересчитывается при смене темы
+        theme_changed.connect(self._refresh_status)
+
         for seq in ("Ctrl+Return", "Ctrl+Enter"):
             shortcut = QShortcut(QKeySequence(seq), self)
             shortcut.activated.connect(self.decode)
@@ -310,9 +339,18 @@ class JwtDecoderWindow(QMainWindow):
         view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         return view
 
-    def _set_status(self, text: str, color: str):
-        self.status_label.setText(text)
-        self.status_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+    def _set_status(self, text: str, kind: str):
+        """Запоминает статус и его тип ('ok', 'error', ...), чтобы перекрасить
+        подпись при смене темы."""
+        self._status_text = text
+        self._status_kind = kind
+        self._refresh_status()
+
+    def _refresh_status(self, *_):
+        self.status_label.setText(self._status_text)
+        self.status_label.setStyleSheet(
+            f"color: {status_color(self._status_kind)}; font-weight: 600;"
+        )
 
     def _clear_views(self):
         for view in (
@@ -327,14 +365,14 @@ class JwtDecoderWindow(QMainWindow):
         raw = self.input_edit.toPlainText()
         if not raw.strip():
             self._clear_views()
-            self._set_status("Вставьте JWT-токен", STATUS_COLORS["muted"])
+            self._set_status("Вставьте JWT-токен", "muted")
             return
 
         try:
             data = decode_jwt(raw)
         except ValueError as exc:
             self._clear_views()
-            self._set_status(f"Ошибка: {exc}", STATUS_COLORS["error"])
+            self._set_status(f"Ошибка: {exc}", "error")
             return
 
         self.header_view.setPlainText(_pretty(data["header"], data["header_text"]))
@@ -378,7 +416,7 @@ class JwtDecoderWindow(QMainWindow):
     def clear_all(self):
         self.input_edit.clear()
         self._clear_views()
-        self._set_status("Токен не разобран", STATUS_COLORS["muted"])
+        self._set_status("Токен не разобран", "muted")
         self.statusBar().clearMessage()
 
     def copy_current_tab(self):
@@ -392,7 +430,7 @@ class JwtDecoderWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = JwtDecoderWindow()
     window.show()
     sys.exit(app.exec())

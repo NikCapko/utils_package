@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+from _styles import accent_button_style, add_theme_toggle, apply_theme
 
 
 class UnicodeDecoder(QWidget):
@@ -29,7 +29,7 @@ class UnicodeDecoder(QWidget):
         # Кнопка по центру
         self.convert_btn = QPushButton("↓ Декодировать ↓")
         self.convert_btn.setFixedHeight(40)
-        self.convert_btn.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.convert_btn.setStyleSheet(accent_button_style())
         self.convert_btn.clicked.connect(self.convert)
 
         # Нижнее поле вывода
@@ -44,6 +44,7 @@ class UnicodeDecoder(QWidget):
         main_layout.addWidget(self.convert_btn, 0, Qt.AlignCenter)
         main_layout.addWidget(QLabel("Результат"))
         main_layout.addWidget(self.output_edit, 1)
+        add_theme_toggle(main_layout)
 
     def convert(self):
         raw = self.input_edit.toPlainText()
@@ -56,7 +57,7 @@ class UnicodeDecoder(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = UnicodeDecoder()
     window.show()
     sys.exit(app.exec())

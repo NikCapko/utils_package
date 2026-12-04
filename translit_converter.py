@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+from _styles import accent_button_style, add_theme_toggle, apply_theme
 
 # Таблица транслитерации (латиница -> кириллица)
 TRANSLIT_TABLE = {
@@ -159,7 +159,7 @@ class TranslitApp(QWidget):
         button_layout = QHBoxLayout()
         self.translit_button = QPushButton("↓ Транслитерировать ↓")
         self.translit_button.setFixedHeight(45)
-        self.translit_button.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.translit_button.setStyleSheet(accent_button_style())
         self.translit_button.clicked.connect(self._on_transliterate)
         button_layout.addStretch(1)
         button_layout.addWidget(self.translit_button, 3)
@@ -172,6 +172,7 @@ class TranslitApp(QWidget):
         self.output_edit.setPlaceholderText("Здесь появится результат...")
         main_layout.addWidget(output_label)
         main_layout.addWidget(self.output_edit, 1)
+        add_theme_toggle(main_layout)
 
     def _on_transliterate(self):
         text = self.input_edit.toPlainText()
@@ -181,7 +182,7 @@ class TranslitApp(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = TranslitApp()
     window.show()
     sys.exit(app.exec())

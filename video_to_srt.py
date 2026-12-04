@@ -52,10 +52,11 @@ from PySide6.QtWidgets import (
 )
 
 from _styles import (
-    ACCENT_BUTTON_STYLE,
-    BUTTON_DONE_STYLE,
-    BUTTON_IDLE_STYLE,
-    apply_dark_theme,
+    accent_button_style,
+    add_theme_toggle,
+    apply_theme,
+    button_done_style,
+    button_idle_style,
 )
 
 # ---------- Константы ----------
@@ -290,7 +291,7 @@ class MainWindow(QWidget):
 
         # --- кнопки ---
         self.start_btn = QPushButton("Создать субтитры")
-        self.start_btn.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.start_btn.setStyleSheet(accent_button_style())
         self.start_btn.clicked.connect(self.start)
         layout.addWidget(self.start_btn)
 
@@ -305,6 +306,8 @@ class MainWindow(QWidget):
         self.open_btn.clicked.connect(self.open_output_dir)
         bottom.addWidget(self.open_btn, 1)
         layout.addLayout(bottom)
+
+        add_theme_toggle(layout)
 
         self._set_open_button_idle()
         self._update_controls()
@@ -681,11 +684,11 @@ class MainWindow(QWidget):
         self.count_label.setText(f"Видео: {self.video_list.count()}")
 
     def _set_open_button_idle(self):
-        self.open_btn.setStyleSheet(BUTTON_IDLE_STYLE)
+        self.open_btn.setStyleSheet(button_idle_style())
 
     def _set_open_button_done(self):
         self.open_btn.setEnabled(True)
-        self.open_btn.setStyleSheet(BUTTON_DONE_STYLE)
+        self.open_btn.setStyleSheet(button_done_style())
 
     def open_output_dir(self):
         if self.last_output and self.last_output.parent.is_dir():
@@ -728,7 +731,7 @@ class MainWindow(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = MainWindow()
 
     # Пути можно передать аргументами или через Nautilus-скрипт.

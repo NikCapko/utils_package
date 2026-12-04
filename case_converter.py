@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import ACCENT_BUTTON_STYLE, apply_dark_theme
+from _styles import accent_button_style, add_theme_toggle, apply_theme
 
 # ---------- функции преобразования регистра ----------
 
@@ -111,7 +111,7 @@ class CaseConverterWindow(QMainWindow):
         row.addWidget(self.mode_combo, 1)
 
         self.convert_btn = QPushButton("Преобразовать")
-        self.convert_btn.setStyleSheet(ACCENT_BUTTON_STYLE)
+        self.convert_btn.setStyleSheet(accent_button_style())
         self.convert_btn.clicked.connect(self.convert)
         row.addWidget(self.convert_btn)
         layout.addLayout(row)
@@ -125,6 +125,8 @@ class CaseConverterWindow(QMainWindow):
         self.copy_btn = QPushButton("Скопировать результат")
         self.copy_btn.clicked.connect(self.copy_result)
         layout.addWidget(self.copy_btn)
+
+        add_theme_toggle(layout)
 
         # Ctrl+Enter — быстрое преобразование
         for seq in ("Ctrl+Return", "Ctrl+Enter"):
@@ -147,7 +149,7 @@ class CaseConverterWindow(QMainWindow):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     window = CaseConverterWindow()
     window.show()
     sys.exit(app.exec())

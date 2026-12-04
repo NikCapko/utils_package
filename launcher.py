@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from _styles import apply_dark_theme
+from _styles import add_theme_toggle, apply_theme
 
 UTILS_DIR = Path("/home/nikolay/Projects/utils_package/")
 
@@ -36,7 +36,7 @@ class Launcher(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Лаунчер утилит")
-        self.resize(420, 340)
+        self.resize(420, 390)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 16, 18, 18)
@@ -63,6 +63,7 @@ class Launcher(QWidget):
             layout.addWidget(btn)
 
         layout.addStretch()
+        add_theme_toggle(layout)
 
     def run_tool(self, filename: str):
         script = UTILS_DIR / filename
@@ -81,7 +82,7 @@ class Launcher(QWidget):
 
 def main():
     app = QApplication(sys.argv)
-    apply_dark_theme(app)
+    apply_theme(app)
     w = Launcher()
     w.show()
     sys.exit(app.exec())
