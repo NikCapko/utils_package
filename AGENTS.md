@@ -8,9 +8,12 @@
 (их сборщик не считает отдельными утилитами). В комплекте есть два
 лаунчера: оконный (`launcher.py`) и трей (`launcher_tray.py`).
 
-Репозиторий без пакетной метаинформации: нет `requirements.txt`,
-`pyproject.toml`, тестов и конфига линтера. Есть локальное окружение
-`.venv` (Python 3.14) и кэш `.ruff_cache`.
+Пакетной метаинформации нет (`pyproject.toml`, тестов и конфига
+линтера), но зависимости перечислены в `requirements.txt`
+(`python -m pip install -r requirements.txt`). Зависимости whisper
+(`numpy`, `torch`, `openai-whisper`) в него не входят — они ставятся
+в отдельное окружение `/mnt/Projects/whisper/venv`. Есть локальное
+окружение `.venv` (Python 3.14) и кэш `.ruff_cache`.
 
 ## Структура
 
@@ -29,6 +32,7 @@
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве: выбор устройства, сохранённые команды. |
 | `launcher.py` | Оконный лаунчер со списком утилит. |
 | `launcher_tray.py` | Трей-лаунчер по JSON-конфигу. |
+| `requirements.txt` | Зависимости для pip (PySide6, PyMuPDF, Pillow, pystray). |
 | `build_utils.sh` | Основной сборщик (PyInstaller). |
 | `build.sh` | Старый сборщик с жёстко заданным списком; не расширять. |
 | `build.conf` | Доп. аргументы PyInstaller для отдельных утилит. |

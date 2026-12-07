@@ -1,0 +1,17 @@
+# Зависимости утилит (GUI).
+# Установка:
+#   python -m pip install -r requirements.txt
+
+# Интерфейс всех утилит и лаунчеров.
+PySide6>=6.5
+
+# pdf_image_extractor.py и images_to_pdf.py.
+PyMuPDF>=1.23
+Pillow>=10.0
+
+# launcher_tray.py.
+pystray>=0.19
+
+# video_to_srt.py запускает _whisper_worker.py в отдельном окружении
+# (по умолчанию /mnt/Projects/whisper/venv), поэтому numpy, torch и
+# openai-whisper сюда не входят: там нужны версии под конкретное железо.
