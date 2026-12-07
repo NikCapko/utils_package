@@ -1,12 +1,14 @@
 import json
 import os
+import subprocess
 import sys
 from functools import partial
-
-os.environ["PYSTRAY_BACKEND"] = "appindicator"
-
-import subprocess
 from pathlib import Path
+
+# pystray на Linux использует appindicator, на macOS и Windows —
+# штатный backend, поэтому переменную выставляем только для Linux.
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
 
 import pystray
 from PIL import Image, ImageDraw
@@ -36,7 +38,7 @@ def load_config() -> dict:
             "{\n"
             '  "title": "System Tray Launcher",\n'
             '  "utils": [\n'
-            '    {"name": "case_converter", "path": "/home/nikolay/bin/utils/case_converter"}\n'
+            '    {"name": "case_converter", "path": "~/bin/utils/case_converter"}\n'
             "  ]\n"
             "}",
             file=sys.stderr,
@@ -52,13 +54,17 @@ def reload_config(icon, item):
 
 
 def launch_app(app: str) -> None:
+    target = Path(os.path.expanduser(app))
     try:
-        subprocess.Popen([app])
+        if sys.platform == "darwin" and target.suffix == ".app":
+            subprocess.Popen(["open", "-n", str(target)])
+        else:
+            subprocess.Popen([str(target)])
     except FileNotFoundError:
         # Можно заменить на pystray-уведомление, но для простоты — в stderr
-        print(f"Не найден исполняемый файл: {app}", file=sys.stderr)
+        print(f"Не найден исполняемый файл: {target}", file=sys.stderr)
     except Exception as e:
-        print(f"Ошибка запуска {app}: {e}", file=sys.stderr)
+        print(f"Ошибка запуска {target}: {e}", file=sys.stderr)
 
 
 def make_icon() -> Image.Image:

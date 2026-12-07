@@ -13,5 +13,5 @@ Pillow>=10.0
 pystray>=0.19
 
 # video_to_srt.py запускает _whisper_worker.py в отдельном окружении
-# (по умолчанию /mnt/Projects/whisper/venv), поэтому numpy, torch и
+# (путь задаётся WHISPER_PYTHON), поэтому numpy, torch и
 # openai-whisper сюда не входят: там нужны версии под конкретное железо.

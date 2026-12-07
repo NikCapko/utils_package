@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Видео → субтитры (Whisper).
 
-GUI над скриптом whisper_video_to_srt.py из /mnt/Projects/whisper:
+GUI над воркером `_whisper_worker.py` (окружение whisper/torch
+задаётся переменной `WHISPER_PYTHON`):
   * ffmpeg извлекает моно-аудио 16 кГц и режет его на 30-секундные куски;
   * Whisper распознаёт каждый кусок, прогресс виден в окне;
   * рядом с видео появляется `.srt` (по умолчанию с кодом языка).
@@ -83,9 +84,23 @@ VIDEO_FILTER = (
 )
 
 # Интерпретатор с whisper/torch. Можно переопределить переменной окружения.
-WHISPER_PYTHON = Path(
-    os.environ.get("WHISPER_PYTHON", "/mnt/Projects/whisper/venv/bin/python")
-).expanduser()
+def default_whisper_python() -> Path:
+    """Ищет python из окружения whisper без привязки к одной системе."""
+    env = os.environ.get("WHISPER_PYTHON")
+    if env:
+        return Path(env).expanduser()
+
+    candidates = [
+        Path.home() / "Projects" / "whisper" / "venv" / "bin" / "python",
+        Path("/mnt/Projects/whisper/venv/bin/python"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return candidates[0]
+
+
+WHISPER_PYTHON = default_whisper_python()
 
 MARK = "@@WHISPER@@"
 CHUNK_SECONDS = 30
@@ -409,8 +424,8 @@ class MainWindow(QWidget):
                 "Не найден Whisper",
                 "Не найден интерпретатор с Whisper:\n"
                 f"{WHISPER_PYTHON}\n\n"
-                "Проверьте путь /mnt/Projects/whisper/venv или задайте "
-                "переменную окружения WHISPER_PYTHON.",
+                "Укажите путь к python из окружения с whisper "
+                "в переменной WHISPER_PYTHON.",
             )
             return
 

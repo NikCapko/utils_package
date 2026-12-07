@@ -2,7 +2,8 @@
 
 ## О проекте
 
-Набор независимых настольных утилит на Python + PySide6 для Linux.
+Набор независимых настольных утилит на Python + PySide6 для Linux
+и macOS.
 Каждая утилита — отдельный самодостаточный `.py`-файл с собственным
 `main()` и `if __name__ == "__main__":`. Общие модули начинаются с `_`
 (их сборщик не считает отдельными утилитами). В комплекте есть два
@@ -12,8 +13,8 @@
 линтера), но зависимости перечислены в `requirements.txt`
 (`python -m pip install -r requirements.txt`). Зависимости whisper
 (`numpy`, `torch`, `openai-whisper`) в него не входят — они ставятся
-в отдельное окружение `/mnt/Projects/whisper/venv`. Есть локальное
-окружение `.venv` (Python 3.14) и кэш `.ruff_cache`.
+в отдельное окружение с whisper/torch (путь задаётся `WHISPER_PYTHON`).
+Есть локальное окружение `.venv` (Python 3.14) и кэш `.ruff_cache`.
 
 ## Структура
 
@@ -45,10 +46,12 @@
 ```
 
 Из кода утилиты запускаются тем же интерпретатором из `.venv`.
-`launcher.py` и `video_to_srt.py` содержат абсолютные пути
-(`/home/nikolay/Projects/utils_package`, `/mnt/Projects/whisper/venv`);
-при переносе проекта их нужно править или переопределять переменными
-окружения (`WHISPER_PYTHON`).
+`launcher.py` сам определяет папку с утилитами: `$UTILS_DIR`, затем
+папка рядом с бинарником (сборка PyInstaller), затем папка скрипта.
+Жёстких путей с именем пользователя нет. Для `video_to_srt.py`
+интерпретатор whisper ищется в `~/Projects/whisper/venv/bin/python`
+и `/mnt/Projects/whisper/venv/bin/python`; путь можно задать
+переменной `WHISPER_PYTHON`.
 
 ## Сборка
 
@@ -61,8 +64,11 @@
 ```
 
 Скрипт сам находит утилиты (все `*.py`, кроме `_*`), определяет
-Qt-байндинг и кладёт бинарники в `~/bin/utils`. Временные артефакты
-PyInstaller не остаются в репозитории.
+Qt-байндинг и кладёт бинарники в `~/bin/utils`. Папка с исходниками
+по умолчанию — папка самого скрипта (переопределяется `UTILS_DIR`).
+Временные артефакты PyInstaller не остаются в репозитории.
+На macOS с `--windowed` PyInstaller собирает `.app`-бандлы, они
+переносятся в `~/bin/utils` как есть.
 
 Доп. аргументы задаются в `build.conf` в формате `имя = аргументы`:
 
@@ -115,12 +121,16 @@ video_to_srt = --add-data "_whisper_worker.py:."
 
 - Внешние зависимости не ставятся автоматически: `ffmpeg`,
   Ghostscript (`gs`), ImageMagick (`convert`/`magick`), whisper/torch
-  в `/mnt/Projects/whisper/venv`, `adb` (Android platform-tools).
+  в отдельном окружении (`WHISPER_PYTHON`), `adb`
+  (Android platform-tools).
 - Для `video_to_srt.py` в `build.conf` обязателен
   `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
 - Пути к данным внутри PyInstaller-сборки ищутся через `sys._MEIPASS`
   (см. `worker_script()`), не через `__file__`.
-- Репозиторий рассчитан на Linux; `--windowed` в PyInstaller здесь
-  означает запуск без консоли.
+- Поддерживаются Linux и macOS; `--windowed` в PyInstaller означает
+  запуск без консоли, а на macOS результат — `.app`-бандл.
+- `build_utils.sh` совместим с bash 3.2 (стандартный bash в macOS):
+  не использовать `mapfile`, `declare -A` и GNU-специфичный
+  `find -printf`.
 - Тестов нет; минимальная проверка — компиляция и ручной запуск:
   `.venv/bin/python -m py_compile <file>.py`.

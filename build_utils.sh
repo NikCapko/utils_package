@@ -14,7 +14,7 @@
 #   ./build_utils.sh --help       — эта справка
 #
 # Настройка (переменные окружения):
-#   UTILS_DIR   — папка с .py исходниками   (по умолчанию ~/src/utils)
+#   UTILS_DIR   — папка с .py исходниками   (по умолчанию папка скрипта)
 #   DEST_DIR    — куда класть бинарники     (по умолчанию ~/bin/utils)
 #   PYTHON      — интерпретатор для сборки  (по умолчанию python3)
 #   BUILD_CONF  — файл с доп. параметрами   (по умолчанию $UTILS_DIR/build.conf)
@@ -42,7 +42,10 @@
 set -euo pipefail
 
 # ----------------------- Настройки -------------------------
-UTILS_DIR="${UTILS_DIR:-$HOME/Projects/utils_package}"
+# По умолчанию берём папку самого скрипта: репозиторий можно перенести
+# или склонировать под любым именем пользователя, путь менять не нужно.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+UTILS_DIR="${UTILS_DIR:-$SCRIPT_DIR}"
 DEST_DIR="${DEST_DIR:-$HOME/bin/utils}"
 PYTHON="${PYTHON:-python3}"
 BUILD_CONF="${BUILD_CONF:-$UTILS_DIR/build.conf}"
@@ -74,15 +77,23 @@ fi
 [[ -d "$UTILS_DIR" ]] || die "Папка с утилитами не найдена: $UTILS_DIR (задайте UTILS_DIR=/путь)"
 
 # -------------------- Список утилит ------------------------
-mapfile -t utils < <(find "$UTILS_DIR" -maxdepth 1 -type f -name '*.py' \
-                         ! -name '_*' -printf '%f\n' | sort)
+# mapfile есть только в bash 4+, а в macOS по умолчанию bash 3.2,
+# поэтому читаем построчно.
+utils=()
+while IFS= read -r u; do
+    [[ -n "$u" ]] && utils+=("$u")
+done < <(find "$UTILS_DIR" -maxdepth 1 -type f -name '*.py' ! -name '_*' \
+             -exec basename {} \; | sort)
 
 [[ ${#utils[@]} -gt 0 ]] || die "В $UTILS_DIR нет .py файлов утилит"
 
 # --------- Доп. параметры сборки из build.conf --------------
 # Формат: «имя_утилиты = аргументы PyInstaller». Ключ all/* — общие
 # аргументы для всех утилит. Значение разбирается как shell-строка.
-declare -A conf_map=()
+# Два параллельных массива вместо ассоциативного: bash 3.2 в macOS
+# не поддерживает declare -A.
+conf_keys=()
+conf_vals=()
 all_extra=()
 
 if [[ -f "$BUILD_CONF" ]]; then
@@ -107,7 +118,8 @@ if [[ -f "$BUILD_CONF" ]]; then
             [[ "${u%.py}" == "$key" ]] && { found=1; break; }
         done
         if (( found )); then
-            conf_map["$key"]="$val"
+            conf_keys+=("$key")
+            conf_vals+=("$val")
         else
             warn "build.conf: неизвестная утилита «$key» — строка игнорируется"
         fi
@@ -207,8 +219,15 @@ extra=()
 if [[ ${#all_extra[@]} -gt 0 ]]; then
     extra+=("${all_extra[@]}")
 fi
-if [[ -n "${conf_map[$name]:-}" ]]; then
-    eval "extra+=(${conf_map[$name]})" || die "build.conf: не разобрать значение для «$name»: ${conf_map[$name]}"
+conf_val=""
+for i in "${!conf_keys[@]}"; do
+    if [[ "${conf_keys[i]}" == "$name" ]]; then
+        conf_val="${conf_vals[i]}"
+        break
+    fi
+done
+if [[ -n "$conf_val" ]]; then
+    eval "extra+=($conf_val)" || die "build.conf: не разобрать значение для «$name»: $conf_val"
 fi
 if [[ ${#extra[@]} -gt 0 ]]; then
     msg "Доп. параметры: ${extra[*]}"
@@ -260,6 +279,17 @@ fix_paths
     cd "$UTILS_DIR"
     "$PYTHON" -m PyInstaller "${pyi_args[@]}" "$src"
 )
+
+# На macOS PyInstaller с --windowed собирает .app-бандл, а не отдельный
+# исполняемый файл, поэтому результат переносим как папку.
+app="$tmp/dist/$name.app"
+if [[ -d "$app" ]]; then
+    mkdir -p "$DEST_DIR"
+    rm -rf "$DEST_DIR/$name.app"
+    mv -f "$app" "$DEST_DIR/"
+    msg "Готово: $DEST_DIR/$name.app ($(du -sh "$DEST_DIR/$name.app" | cut -f1))"
+    exit 0
+fi
 
 bin="$tmp/dist/$name"
 [[ -s "$bin" ]] || die "Сборка не удалась: бинарник не создан или пустой"

@@ -1,4 +1,5 @@
-#!/home/nikolay/Projects/utils_package/.venv/bin/python
+#!/usr/bin/env python3
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,35 @@ from PySide6.QtWidgets import (
 
 from _styles import add_theme_toggle, apply_theme
 
-UTILS_DIR = Path("/home/nikolay/Projects/utils_package/")
+
+def utils_dir() -> Path:
+    """Папка с утилитами, без привязки к имени пользователя.
+
+    Порядок поиска:
+    1. переменная окружения ``UTILS_DIR``;
+    2. папка рядом с исполняемым файлом (сборка PyInstaller);
+    3. папка этого скрипта (запуск из исходников).
+    """
+    env = os.environ.get("UTILS_DIR")
+    if env:
+        return Path(env).expanduser().resolve()
+
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        # В macOS-сборке бинарник лежит внутри Name.app/Contents/MacOS,
+        # а остальные утилиты — рядом с самим .app.
+        if (
+            sys.platform == "darwin"
+            and exe.parent.name == "MacOS"
+            and exe.parent.parent.name == "Contents"
+        ):
+            return exe.parents[3]
+        return exe.parent
+
+    return Path(__file__).resolve().parent
+
+
+UTILS_DIR = utils_dir()
 
 # (отображаемое имя, имя файла, [опционально] иконка)
 TOOLS = [
@@ -69,16 +98,28 @@ class Launcher(QWidget):
         self.resize(420, self.sizeHint().height())
 
     def run_tool(self, filename: str):
+        name = Path(filename).stem
         script = UTILS_DIR / filename
-        if not script.exists():
-            QMessageBox.warning(self, "Ошибка", f"Файл не найден:\n{script}")
+        binary = UTILS_DIR / name
+        mac_app = UTILS_DIR / f"{name}.app"
+
+        if not getattr(sys, "frozen", False) and script.is_file():
+            cmd = [sys.executable, str(script)]
+        elif sys.platform == "darwin" and mac_app.is_dir():
+            cmd = ["open", "-n", str(mac_app)]
+        elif binary.is_file() and os.access(binary, os.X_OK):
+            cmd = [str(binary)]
+        else:
+            QMessageBox.warning(
+                self,
+                "Ошибка",
+                f"Не найден ни скрипт, ни бинарник утилиты:\n"
+                f"{script}\n{binary}",
+            )
             return
 
         try:
-            subprocess.Popen(
-                [sys.executable, str(script)],
-                cwd=str(UTILS_DIR),
-            )
+            subprocess.Popen(cmd, cwd=str(UTILS_DIR))
         except OSError as e:
             QMessageBox.critical(self, "Ошибка запуска", str(e))
 
