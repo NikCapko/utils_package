@@ -10,18 +10,23 @@
   2. по уровню сигнала ищутся паузы, и файл режется на куски ~30 с
      по середине тишины (слова не обрываются на границах);
   3. тихие куски пропускаются без обращения к Whisper;
-  4. модель загружается один раз на всю очередь (GPU fp16/fp32);
+  4. модель загружается один раз на всю очередь: на видеокарту, если
+     модель в неё помещается, иначе на процессор; при нехватке видеопамяти
+     модель перезагружается на процессоре;
   5. каждый кусок распознаётся детерминированно (temperature=0),
-     с защитой от NaN на GPU и от зацикленных галлюцинаций;
-  6. прогресс и служебные сообщения уходят в GUI.
+     с защитой от испорченных результатов fp16 и от галлюцинаций;
+  6. прогресс, оценка оставшегося времени и сообщения уходят в GUI.
 
 Протокол общения с GUI: строки JSON в stdout с префиксом MARK.
 Служебный вывод ffmpeg/whisper уходит в stderr.
+Запуск с --probe печатает сведения об устройстве и о том, какие
+модели поместятся на видеокарту (нужен GUI до начала работы).
 """
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -30,8 +35,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 import numpy as np
 
@@ -52,7 +60,25 @@ MIN_CHUNK = 8.0  # не делать кусков короче, сек
 SILENT_CHUNK_DB = -55.0  # кусок тише этого уровня не отправляем в Whisper
 MIN_SUBTITLE = 0.6  # минимальная длительность реплики, сек
 
-_model_state: dict = {"model": None, "fp16": False}
+# Параметры моделей Whisper: (миллионов параметров, слоёв декодера,
+# ширина слоя). По ним оценивается, поместится ли модель в видеопамять.
+MODEL_SPECS = {
+    "tiny": (37.8, 4, 384),
+    "base": (73.8, 6, 512),
+    "small": (241.7, 12, 768),
+    "medium": (764.6, 24, 1024),
+    "large": (1540.0, 32, 1280),
+}
+
+# Память сверх весов модели: кэш attention, logits по всему словарю и
+# рабочие тензоры. Оценка сверена с замером small: при распознавании
+# сверх весов занято 0,14 ГБ, при загрузке — в 1,53 раза больше веса весов.
+VRAM_WORK_GIB = 0.15
+RAM_WORK_GIB = 0.5
+VRAM_LOAD_FACTOR = 1.55  # при загрузке веса временно лежат в fp16 и в fp32
+VRAM_MARGIN = 1.1  # запас на фрагментацию памяти видеокарты
+
+_model_state: dict = {"model": None, "device": "cpu", "fp16": False}
 
 
 def send(**payload):
@@ -323,8 +349,9 @@ def cuda_fp16_ok(torch) -> bool:
     """Можно ли безопасно считать в fp16 на этой видеокарте.
 
     На Turing без тензорных ядер (GTX 16xx, Quadro T) fp16 в Whisper
-    периодически даёт NaN, поэтому включаем его только для RTX/Ampere+.
-    На старых GPU (capability < 7.5) fp16 всё равно не даёт выигрыша.
+    даёт NaN или испорченный текст (проверено на GTX 1650), поэтому
+    включаем его только для RTX/Ampere+. На старых GPU
+    (capability < 7.5) fp16 всё равно не даёт выигрыша.
     """
     if not torch.cuda.is_available():
         return False
@@ -338,38 +365,266 @@ def cuda_fp16_ok(torch) -> bool:
     return (major, minor) >= (8, 0) or "RTX" in name
 
 
+def _is_oom(exc: Exception) -> bool:
+    return "out of memory" in str(exc).lower()
+
+
+def model_spec(model: str):
+    """Параметры модели: (миллионов параметров, слоёв, ширина) или None."""
+    name = model.removesuffix(".en")
+    if name in ("large", "large-v1", "large-v2", "large-v3"):
+        name = "large"
+    return MODEL_SPECS.get(name)
+
+
+def model_memory(model: str) -> tuple[float, float] | None:
+    """Оценка потребления модели в ГБ: (видеопамять, ОЗУ на процессоре).
+
+    Веса модели всегда лежат в fp32. Сверх них декодер держит кэш
+    attention (растёт с числом слоёв и шириной) и logits по всему словарю.
+    """
+    spec = model_spec(model)
+    if spec is None:
+        return None
+    params, layers, width = spec
+    weights = params * 1e6 * 4 / 2**30
+    kv_cache = layers * 2 * (1500 + 448) * width * 4 / 2**30
+    run = weights + kv_cache + VRAM_WORK_GIB
+    vram = max(weights * VRAM_LOAD_FACTOR, run * VRAM_MARGIN)
+    return round(vram, 1), round(run + RAM_WORK_GIB, 1)
+
+
+def probe_device(models: list[str]) -> dict:
+    """Сведения об устройстве и о том, какие модели поместятся на видеокарту."""
+    import torch
+
+    info: dict = {
+        "device": "cpu",
+        "fp16": False,
+        "gpu": "",
+        "vram_total": None,  # None — не удалось узнать
+        "vram_free": None,
+        "cpu_threads": torch.get_num_threads(),
+        "reason": "",
+    }
+    if not torch.cuda.is_available():
+        info["reason"] = "видеокарта с CUDA не найдена"
+    else:
+        info["device"] = "cuda"
+        info["fp16"] = cuda_fp16_ok(torch)
+        try:
+            free, total = torch.cuda.mem_get_info(0)
+            info["gpu"] = torch.cuda.get_device_name(0)
+            info["vram_total"] = round(total / 2**30, 2)
+            info["vram_free"] = round(free / 2**30, 2)
+        except Exception:  # noqa: BLE001 — не критично: при загрузке проверим ещё раз
+            pass
+    info["models"] = {}
+    for name in models:
+        memory = model_memory(name)
+        on_gpu = choose_device(name, info)[0] == "cuda"
+        info["models"][name] = {
+            "gpu": on_gpu,
+            "vram": memory[0] if memory else None,
+            "ram": memory[1] if memory else None,
+        }
+        notes = []
+        if info["device"] == "cuda" and not on_gpu:
+            notes.append(model_note(name, memory))
+        if not model_cached(name):
+            notes.append(
+                f"Модель «{name}» ещё не скачана — при первом запуске нужен "
+                "доступ к сети."
+            )
+        if notes:
+            info["models"][name]["note"] = "\n".join(notes)
+    info["summary"] = summarize_device(info)
+    return info
+
+
+def model_cache_dir() -> Path:
+    """Папка кэша whisper (та же, куда качает модели load_model)."""
+    default = Path.home() / ".cache"
+    return Path(os.environ.get("XDG_CACHE_HOME", default)) / "whisper"
+
+
+def model_cached(name: str) -> bool:
+    """Модель уже скачана или это локальный файл."""
+    try:
+        if Path(name).expanduser().is_file():
+            return True
+    except OSError:
+        pass
+    return (model_cache_dir() / f"{name}.pt").is_file()
+
+
+def ensure_model_available(name: str):
+    """Заранее проверяет, что модель можно скачать.
+
+    Без этой проверки urlopen внутри whisper висит без таймаута, и GUI
+    бесконечно показывает «Загрузка модели…».
+    """
+    if model_cached(name):
+        return
+    import whisper
+
+    url = getattr(whisper, "_MODELS", {}).get(name)
+    if not url:
+        return
+    try:
+        urlopen(Request(url, method="HEAD"), timeout=10)
+    except HTTPError:
+        return  # сервер ответил — скачивание попробует load_model
+    except (URLError, OSError) as exc:
+        raise RuntimeError(
+            f"модель «{name}» ещё не скачана, а скачать её не удалось: "
+            "нет доступа к сети"
+        ) from exc
+
+
+def model_note(model: str, memory) -> str:
+    """Предупреждение для GUI о модели, которая не поместится на видеокарту."""
+    text = (
+        f"Модель «{model}» не поместится в видеопамять и будет считаться "
+        "на процессоре — это в несколько раз медленнее."
+    )
+    if memory is not None:
+        text += f" Потребуется около {gib(memory[1])} ГБ оперативной памяти."
+    return text
+
+
+def choose_device(model: str, info: dict) -> tuple[str, str]:
+    """Куда загружать модель: (устройство, причина, если не видеокарта)."""
+    if info["device"] != "cuda":
+        return "cpu", info["reason"]
+    memory = model_memory(model)
+    free = info["vram_free"]
+    if memory is not None and free is not None and memory[0] > free:
+        return (
+            "cpu",
+            f"модели нужно около {gib(memory[0])} ГБ видеопамяти, "
+            f"свободно {gib(free)} ГБ",
+        )
+    return "cuda", ""
+
+
+def gib(value: float) -> str:
+    """Объём памяти для сообщений: «3,6»."""
+    return f"{value:.1f}".replace(".", ",")
+
+
+def device_name(info: dict) -> str:
+    """Устройство одной строкой: «видеокарта … (3,6 ГБ свободно)»."""
+    if info["device"] != "cuda":
+        return f"процессор ({info['cpu_threads']} потоков)"
+    text = f"видеокарта {info['gpu'] or 'CUDA'}"
+    if info["vram_free"] is not None:
+        text += f" ({gib(info['vram_free'])} ГБ свободно)"
+    return text
+
+
+def summarize_device(info: dict) -> str:
+    """Сведения об устройстве одной строкой (для GUI)."""
+    text = f"Устройство: {device_name(info)}"
+    if info["device"] != "cuda":
+        return f"{text} — {info['reason']}"
+    fits = [name for name, entry in info["models"].items() if entry["gpu"]]
+    if fits:
+        return f"{text}; на ней поместятся: {', '.join(fits)}"
+    return f"{text}; ни одна из моделей в неё не помещается"
+
+
+def describe_device(info: dict, device: str, reason: str, fp16: bool) -> str:
+    """Строка лога о том, где и как будет считаться модель."""
+    if device == "cpu":
+        text = f"Устройство: {device_name(info)}"
+        return f"{text} — {reason}" if reason else text
+    text = f"Устройство: {device_name(info)}, режим {'fp16' if fp16 else 'fp32'}"
+    if not info["fp16"]:
+        text += " (fp16 на этой карте не используется)"
+    return text
+
+
+def load_model(name: str, device: str):
+    """Загружает модель, объясняя понятным текстом сбой скачивания."""
+    import whisper
+
+    ensure_model_available(name)
+    try:
+        return whisper.load_model(name, device=device, in_memory=True)
+    except URLError as exc:
+        raise RuntimeError(
+            f"модель «{name}» отсутствует в кэше, а скачать её не удалось: "
+            "нет доступа к сети"
+        ) from exc
+
+
+def load_on_cpu(model_name: str):
+    """Загружает модель на процессор, освободив прежнюю."""
+    import torch
+
+    _model_state["model"] = None
+    gc.collect()
+    torch.cuda.empty_cache()
+    model = load_model(model_name, "cpu")
+    _model_state.update(model=model, device="cpu", fp16=False)
+    return model
+
+
+def use_cpu(args) -> tuple[object, bool]:
+    """Заменяет модель на такую же, но на процессоре."""
+    model = load_on_cpu(args.model)
+    log("Модель перезагружена: CPU, fp32")
+    return model, False
+
+
 def get_model(args):
-    """Загружает модель один раз на всю очередь."""
+    """Загружает модель один раз на всю очередь.
+
+    Модель идёт на видеокарту, если она есть и модель в неё помещается,
+    иначе на процессор. Если нехватка видеопамяти обнаружилась только
+    при загрузке, модель загружается на процессоре.
+    """
     if _model_state["model"] is not None:
         return _model_state["model"], _model_state["fp16"]
 
     log(f"Загрузка модели Whisper «{args.model}»…")
     send(type="stage", stage="model", text="Загрузка модели…")
-    import torch
-    import whisper
 
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    fp16 = device == "cuda" and cuda_fp16_ok(torch)
-    try:
-        model = whisper.load_model(args.model, device=device, in_memory=True)
-    except RuntimeError as exc:
-        if device != "cuda" or "out of memory" not in str(exc).lower():
-            raise
-        log("Не хватило видеопамяти — переключаюсь на CPU", level="warn")
-        torch.cuda.empty_cache()
-        device = "cpu"
-        fp16 = False
-        model = whisper.load_model(args.model, device="cpu", in_memory=True)
-    _model_state["model"] = model
-    _model_state["fp16"] = fp16
-    if fp16:
-        mode = "GPU, fp16"
-    elif device == "cuda":
-        mode = "GPU, fp32"
-    else:
-        mode = "CPU, fp32"
-    log(f"Модель загружена: {mode}")
-    return model, fp16
+    info = probe_device([args.model])
+    device, reason = choose_device(args.model, info)
+    fp16 = device == "cuda" and info["fp16"]
+    log(describe_device(info, device, reason, fp16))
+
+    if device == "cuda":
+        try:
+            model = load_model(args.model, "cuda")
+        except RuntimeError as exc:
+            if not _is_oom(exc):
+                raise
+            log(
+                "Не хватило видеопамяти при загрузке — переключаюсь на процессор",
+                level="warn",
+            )
+        else:
+            _model_state.update(model=model, device="cuda", fp16=fp16)
+            log(f"Модель загружена: GPU, {'fp16' if fp16 else 'fp32'}")
+            return model, fp16
+
+    model = load_on_cpu(args.model)
+    log("Модель загружена: CPU, fp32")
+    return model, False
+
+
+def format_eta(seconds: float) -> str:
+    """Примерное оставшееся время: «~40 с», «~12 мин», «~1 ч 15 мин»."""
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"~{max(5, seconds)} с"
+    minutes = round(seconds / 60)
+    if minutes < 60:
+        return f"~{minutes} мин"
+    return f"~{minutes // 60} ч {minutes % 60} мин"
 
 
 def format_time(seconds: float) -> str:
@@ -449,14 +704,32 @@ def _result_is_poor(result) -> bool:
     return not any(segment_is_useful(seg) for seg in segments)
 
 
-def transcribe_chunk(model, chunk: Path, language: str | None, fp16: bool):
-    """Распознаёт кусок детерминированно, с запасными вариантами.
+def _is_sign_junk(text: str) -> bool:
+    """Длинный текст почти без букв — сбой fp16 (например, строка из «!»)."""
+    return len(text) > 40 and sum(ch.isalpha() for ch in text) < len(text) // 10
 
-    Основной проход идёт с temperature=0: одинаковый звук даёт одинаковый
-    текст и не «фантазирует» при повторах. Если декодирование зациклилось
-    или не дало текста, делаем один повтор со штатным fallback Whisper и
-    фиксированным seed, чтобы результат оставался воспроизводимым.
-    Также при NaN на GPU переключаемся на fp32.
+
+def _result_is_broken(result) -> bool:
+    """Все реплики ответа — испорченный текст без ошибки в самом расчёте.
+
+    Смотрим на все реплики, а не только на пригодные: строка из «!» сама
+    по себе непригодна, и иначе сбой выглядит как «речь не распознана».
+    """
+    texts = [seg.get("text", "") for seg in result.get("segments") or []]
+    texts = [text for text in texts if text.strip()]
+    return bool(texts) and all(_is_sign_junk(text) for text in texts)
+
+
+def _use_fp32(reason: str):
+    log(f"{reason} — переключаюсь на fp32", level="warn")
+    _model_state["fp16"] = False
+
+
+def _transcribe(model, chunk: Path, language: str | None, fp16: bool, temperature):
+    """Один вызов Whisper.
+
+    Веса модели всегда лежат в fp32, точность расчёта задаётся при вызове,
+    поэтому при NaN в fp32 можно повторить сразу, не перезагружая модель.
     """
     common = {
         "language": language,
@@ -464,26 +737,45 @@ def transcribe_chunk(model, chunk: Path, language: str | None, fp16: bool):
         "condition_on_previous_text": False,
         "verbose": None,
     }
-
     try:
-        result = model.transcribe(str(chunk), fp16=fp16, temperature=0.0, **common)
+        return model.transcribe(
+            str(chunk), fp16=fp16, temperature=temperature, **common
+        )
     except Exception as exc:
         if not fp16 or not _is_nan_error(exc):
             raise
-        log("GPU fp16 дал NaN — переключаюсь на fp32", level="warn")
-        _model_state["fp16"] = False
+    _use_fp32("fp16 на этой видеокарте даёт NaN")
+    return model.transcribe(str(chunk), fp16=False, temperature=temperature, **common)
+
+
+def transcribe_chunk(model, chunk: Path, language: str | None, fp16: bool):
+    """Распознаёт кусок детерминированно, с запасными вариантами.
+
+    Основной проход идёт с temperature=0: одинаковый звук даёт одинаковый
+    текст и не «фантазирует» при повторах. Если декодирование зациклилось
+    или не дало текста, делаем один повтор со штатным fallback Whisper и
+    фиксированным seed, чтобы результат оставался воспроизводимым.
+    Если fp16 на этой видеокарте даёт NaN или испорченный текст, дальше
+    считаем в fp32.
+    """
+    fp16 = fp16 and _model_state["fp16"]
+    result = _transcribe(model, chunk, language, fp16, 0.0)
+
+    if fp16 and _result_is_broken(result):
+        _use_fp32("fp16 на этой видеокарте даёт испорченный текст")
         fp16 = False
-        result = model.transcribe(str(chunk), fp16=False, temperature=0.0, **common)
+        result = _transcribe(model, chunk, language, False, 0.0)
 
     if _result_is_poor(result):
         import torch
 
         torch.manual_seed(0)
-        result = model.transcribe(
-            str(chunk),
-            fp16=fp16,
-            temperature=(0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
-            **common,
+        result = _transcribe(
+            model,
+            chunk,
+            language,
+            fp16,
+            (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
         )
     return result
 
@@ -532,6 +824,8 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
             text=f"Распознавание речи: {total_chunks} фрагм.",
         )
 
+        spent = 0.0  # время распознавания уже обработанных кусков
+        done = 0
         for i, (chunk, start, _finish) in enumerate(chunks):
             if i in silent:
                 report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
@@ -539,7 +833,27 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
                 continue
 
             model, fp16 = get_model(args)
-            result = transcribe_chunk(model, chunk, language, fp16)
+            begun = time.monotonic()
+            try:
+                result = transcribe_chunk(model, chunk, language, fp16)
+                out_of_memory = False
+            except RuntimeError as exc:
+                if _model_state["device"] != "cuda" or not _is_oom(exc):
+                    raise
+                out_of_memory = True
+            if out_of_memory:
+                # Перезагружаем модель вне обработчика исключения: пока жив
+                # traceback, он держит старую модель и не даёт освободить память.
+                log(
+                    "Не хватило видеопамяти при распознавании — "
+                    "переключаюсь на процессор",
+                    level="warn",
+                )
+                model = None
+                model, fp16 = use_cpu(args)
+                result = transcribe_chunk(model, chunk, language, fp16)
+            spent += time.monotonic() - begun
+            done += 1
 
             if language is None:
                 detected = result.get("language")
@@ -567,11 +881,13 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
 
             chunk.unlink(missing_ok=True)
             report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
-            send(
-                type="stage",
-                stage="transcribe",
-                text=f"Распознавание: {i + 1} из {total_chunks}",
+            text = f"Распознавание: {i + 1} из {total_chunks}"
+            left = sum(
+                1 for number in range(i + 1, total_chunks) if number not in silent
             )
+            if left:
+                text += f" · осталось {format_eta(left * spent / done)}"
+            send(type="stage", stage="transcribe", text=text)
 
         subtitles = normalize_subtitles(subtitles, duration)
         if not subtitles:
@@ -600,11 +916,20 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Whisper: видео → SRT")
-    parser.add_argument("--video", action="append", required=True)
-    parser.add_argument("--model", default="small")
+    parser.add_argument("--video", action="append")
+    parser.add_argument(
+        "--model",
+        action="append",
+        help="модель Whisper; вместе с --probe можно указать несколько",
+    )
     parser.add_argument("--language", default="auto")
     parser.add_argument("--chunk-seconds", type=int, default=DEFAULT_CHUNK_SECONDS)
     parser.add_argument("--no-lang-suffix", dest="lang_suffix", action="store_false")
+    parser.add_argument(
+        "--probe",
+        action="store_true",
+        help="сообщить сведения об устройстве и выйти",
+    )
     parser.set_defaults(lang_suffix=True)
     return parser.parse_args(argv)
 
@@ -616,7 +941,12 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, on_sigterm)
 
     args = parse_args(argv)
-    videos = [Path(v).expanduser() for v in args.video]
+    if args.probe:
+        print(json.dumps(probe_device(args.model or ["small"]), ensure_ascii=False))
+        return 0
+    args.model = (args.model or ["small"])[0]
+
+    videos = [Path(v).expanduser() for v in args.video or []]
     videos = [v for v in videos if v.is_file()]
     if not videos:
         log("Видеофайлы не найдены", level="error")

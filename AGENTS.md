@@ -123,6 +123,13 @@ video_to_srt = --add-data "_whisper_worker.py:."
   Ghostscript (`gs`), ImageMagick (`convert`/`magick`), whisper/torch
   в отдельном окружении (`WHISPER_PYTHON`), `adb`
   (Android platform-tools).
+- `video_to_srt.py` использует видеокарту, только если модель в неё
+  помещается (оценка по свободной видеопамяти в `_whisper_worker.py`),
+  иначе считает на процессоре; нехватка памяти при загрузке или
+  распознавании тоже переводит модель на процессор. fp16 включается
+  только на RTX/Ampere+ — на GTX 1650 он даёт испорченный текст.
+  Модели скачиваются в `~/.cache/whisper` при первом выборе; без сети
+  доступны только уже скачанные (GUI показывает это до запуска).
 - Для `video_to_srt.py` в `build.conf` обязателен
   `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
 - Пути к данным внутри PyInstaller-сборки ищутся через `sys._MEIPASS`

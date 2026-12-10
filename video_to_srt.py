@@ -7,6 +7,10 @@ GUI над воркером `_whisper_worker.py` (окружение whisper/tor
   * Whisper распознаёт каждый кусок, прогресс виден в окне;
   * рядом с видео появляется `.srt` (по умолчанию с кодом языка).
 
+Модель считается на видеокарте, если она в неё помещается, иначе на
+процессоре. Сведения об устройстве GUI узнаёт у воркера (`--probe`) и
+заранее предупреждает о медленном варианте.
+
 Само распознавание выполняется в отдельном процессе интерпретатором
 из whisper-venv (PySide6 там нет), поэтому GUI остаётся отзывчивым.
 """
@@ -222,6 +226,8 @@ class MainWindow(QWidget):
         self.closing = False
         self.stdout_buf = ""
         self.stderr_buf = ""
+        self.probe_proc: QProcess | None = None
+        self.device_info: dict | None = None
 
         self.kill_timer = QTimer(self)
         self.kill_timer.setSingleShot(True)
@@ -262,6 +268,7 @@ class MainWindow(QWidget):
         for title, value in MODELS:
             self.model_combo.addItem(title, value)
         self.model_combo.setCurrentIndex(2)  # small
+        self.model_combo.currentIndexChanged.connect(self._update_device_hint)
         settings.addWidget(self.model_combo, 1)
 
         settings.addSpacing(8)
@@ -277,6 +284,12 @@ class MainWindow(QWidget):
         )
         self.lang_suffix_cb.setChecked(True)
         layout.addWidget(self.lang_suffix_cb)
+
+        self.device_label = QLabel()
+        self.device_label.setObjectName("hint")
+        self.device_label.setWordWrap(True)
+        self.device_label.hide()
+        layout.addWidget(self.device_label)
 
         hint = QLabel(
             "Субтитры сохраняются рядом с видео. Первый запуск выбранной "
@@ -373,6 +386,7 @@ class MainWindow(QWidget):
 
         if added:
             self.log.append(f"➕ добавлено видео: {added}")
+        self._probe_device()
         self._update_controls()
 
     def remove_selected(self):
@@ -437,6 +451,27 @@ class MainWindow(QWidget):
                 f"Файл воркера не найден:\n{script}",
             )
             return
+
+        # Если проверка устройства ещё идёт — прерываем её: воркер сам
+        # выберет устройство и сообщит о нём в логе.
+        probe = self.probe_proc
+        if probe is not None:
+            self.probe_proc = None
+            probe.kill()
+            probe.waitForFinished(500)
+            probe.deleteLater()
+
+        note = self._model_note()
+        if note:
+            answer = QMessageBox.warning(
+                self,
+                "Модель не поместится в видеопамять",
+                f"{note}\n\nВсё равно начать?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer != QMessageBox.Yes:
+                return
 
         existing = self._existing_subtitles(videos)
         if existing:
@@ -517,6 +552,67 @@ class MainWindow(QWidget):
             )
         return sorted(set(found))
 
+    # ---------- Устройство ----------
+
+    def _probe_device(self):
+        """Узнаёт у воркера устройство и модели, которые поместятся на видеокарту."""
+        script = worker_script()
+        if (
+            self.probe_proc is not None
+            or not WHISPER_PYTHON.is_file()
+            or not script.is_file()
+        ):
+            return
+
+        args = [str(script), "--probe"]
+        for _, value in MODELS:
+            args += ["--model", value]
+
+        proc = QProcess(self)
+        proc.setProgram(str(WHISPER_PYTHON))
+        proc.setArguments(args)
+        proc.setProcessChannelMode(QProcess.MergedChannels)
+        proc.finished.connect(self._on_probe_finished)
+        proc.errorOccurred.connect(self._on_probe_error)
+        self.probe_proc = proc
+        proc.start()
+
+    def _on_probe_error(self, error):
+        if error == QProcess.FailedToStart:
+            self.probe_proc = None
+            proc = self.sender()
+            if proc is not None:
+                proc.deleteLater()
+
+    def _on_probe_finished(self):
+        proc, self.probe_proc = self.probe_proc, None
+        if proc is None:
+            return
+        text = bytes(proc.readAllStandardOutput()).decode("utf-8", "replace")
+        proc.deleteLater()
+        for line in text.splitlines():
+            if line.startswith("{"):
+                try:
+                    self.device_info = json.loads(line)
+                except ValueError:
+                    pass
+        self._update_device_hint()
+
+    def _model_note(self) -> str:
+        """Предупреждение воркера о выбранной модели (пустая строка, если его нет)."""
+        entry = ((self.device_info or {}).get("models") or {}).get(
+            self.model_combo.currentData()
+        )
+        return (entry or {}).get("note", "")
+
+    def _update_device_hint(self):
+        """Показывает под настройками устройство и предупреждение о модели."""
+        summary = (self.device_info or {}).get("summary", "")
+        note = self._model_note()
+        text = summary + (f"\n⚠ {note}" if note else "")
+        self.device_label.setText(text.strip())
+        self.device_label.setVisible(bool(text.strip()))
+
     # ---------- Процесс ----------
 
     def _read_stdout(self):
@@ -553,7 +649,10 @@ class MainWindow(QWidget):
 
         kind = message.get("type")
         if kind == "log":
-            self.log.append(message.get("text", ""))
+            text = message.get("text", "")
+            if message.get("level") == "warn":
+                text = f"⚠ {text}"
+            self.log.append(text)
         elif kind == "progress":
             self.progress.setValue(int(round(message.get("percent", 0))))
         elif kind == "stage":
