@@ -4,13 +4,15 @@
 #
 # Что делает:
 #   1. Сканирует папку с исходниками и показывает нумерованное меню
-#   2. Выбранную утилиту собирает через PyInstaller (--onefile --windowed)
+#   2. Выбранные утилиты собирает через PyInstaller (--onefile --windowed)
 #      с автоматическим определением Qt-байндинга (PyQt5/6, PySide2/6)
-#   3. Готовый бинарник переносит в ~/bin/utils (мусор в /tmp не остаётся)
+#   3. Готовые бинарники переносит в ~/bin/utils (мусор в /tmp не остаётся)
 #
 # Использование:
-#   ./build_utils.sh              — интерактивное меню (номер или имя)
+#   ./build_utils.sh              — интерактивное меню (номера/имена, можно несколько)
 #   ./build_utils.sh editor       — собрать сразу утилиту editor.py
+#   ./build_utils.sh editor viewer — собрать несколько утилит подряд
+#   ./build_utils.sh 1 3 5        — то же по номерам (также 1-3 или 1,3,5)
 #   ./build_utils.sh --help       — эта справка
 #
 # Настройка (переменные окружения):
@@ -137,8 +139,8 @@ detect_qt() {
     fi
 }
 
-# --------------------- Выбор утилиты -----------------------
-selected=""
+# --------------------- Выбор утилит -----------------------
+selected_files=()
 
 show_menu() {
     echo
@@ -150,153 +152,240 @@ show_menu() {
     done
 }
 
-# Принимает номер из меню или имя утилиты (с .py или без)
-pick() {
-    local choice="$1" u
-    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#utils[@]} )); then
-        selected="${utils[choice - 1]}"
-        return 0
-    fi
-    for u in "${utils[@]}"; do
-        if [[ "${u%.py}" == "$choice" || "$u" == "$choice" ]]; then
-            selected="$u"
-            return 0
+# Добавляет утилиту к выбору без повторов.
+add_file() {
+    local candidate="$1" existing i=0
+    while (( i < ${#selected_files[@]} )); do
+        existing="${selected_files[i]}"
+        [[ "$existing" == "$candidate" ]] && return 0
+        i=$((i + 1))
+    done
+    selected_files+=("$candidate")
+}
+
+# Разбирает выбор: номера, имена и диапазоны «2-4»; разделители — пробел
+# или запятая. Возвращает 0, если выбрана хотя бы одна утилита и нет ошибок.
+parse_selection() {
+    local input="$1" token start end i u found
+    local bad=0
+    local -a tokens=()
+    input="${input//,/ }"
+    # read -a не раскрывает шаблоны (glob) и сам убирает лишние пробелы.
+    IFS=$' \t' read -ra tokens <<< "$input" || true
+    (( ${#tokens[@]} > 0 )) || return 1
+    for token in "${tokens[@]}"; do
+        if [[ "$token" =~ ^([0-9]+)-([0-9]+)$ ]]; then
+            start="${BASH_REMATCH[1]}"
+            end="${BASH_REMATCH[2]}"
+            if (( start < 1 || end > ${#utils[@]} || start > end )); then
+                warn "Неверный диапазон «$token» (доступно 1-${#utils[@]})"
+                bad=1
+                continue
+            fi
+            i=$start
+            while (( i <= end )); do
+                add_file "${utils[i - 1]}"
+                i=$((i + 1))
+            done
+            continue
+        fi
+        if [[ "$token" =~ ^[0-9]+$ ]]; then
+            if (( token < 1 || token > ${#utils[@]} )); then
+                warn "Нет утилиты с номером $token (доступно 1-${#utils[@]})"
+                bad=1
+                continue
+            fi
+            add_file "${utils[token - 1]}"
+            continue
+        fi
+        found=0
+        for u in "${utils[@]}"; do
+            if [[ "${u%.py}" == "$token" || "$u" == "$token" ]]; then
+                add_file "$u"
+                found=1
+                break
+            fi
+        done
+        if (( ! found )); then
+            warn "Не найдено: «$token»"
+            bad=1
         fi
     done
-    return 1
+    (( bad == 0 && ${#selected_files[@]} > 0 ))
 }
 
 if [[ $# -ge 1 ]]; then
-    pick "$1" || { show_menu; die "Утилита «$1» не найдена"; }
+    selected_files=()
+    if ! parse_selection "$*"; then
+        show_menu
+        die "Не удалось выбрать утилиты: $*"
+    fi
 else
     show_menu
+    echo "  Можно выбрать несколько: номера и/или имена через пробел или запятую."
+    echo "  Диапазон задаётся так: 2-4."
     while true; do
-        read -rp "Введите номер или имя утилиты (пусто — выход): " ans
+        read -rp "Что собирать (пусто — выход): " ans
         [[ -z "$ans" ]] && exit 0
-        if pick "$ans"; then break; fi
-        warn "Не найдено: «$ans», попробуйте ещё раз"
+        selected_files=()
+        if parse_selection "$ans"; then
+            break
+        fi
+        warn "Попробуйте ещё раз: например, «1 3» или «pdf_image_extractor,video_to_srt»"
     done
 fi
-
-file="$selected"
-name="${file%.py}"
-src="$UTILS_DIR/$file"
-[[ -f "$src" ]] || die "Файл не найден: $src"
 
 # ----------------------- Сборка ----------------------------
-msg "Сборка: $name ($src)"
+# Собирает одну утилиту. Вызывается в подпроцессе, поэтому ошибка одной
+# сборки не прерывает остальные; код возврата — успех/неудача.
+build_one() {
+    local file="$1"
+    local name="${file%.py}"
+    local src="$UTILS_DIR/$file"
+    local binding app bin conf_val conf_i
+    local -a pyi_args=() extra=()
 
-binding="$(detect_qt "$src")"
-if [[ -n "$binding" ]]; then
-    msg "Обнаружен GUI-фреймворк: $binding"
-else
-    warn "Qt-байндинг в импортах не обнаружен — собираю без дополнительных флагов"
-fi
+    [[ -f "$src" ]] || { warn "Файл не найден: $src"; return 1; }
 
-# Всё сборочное хозяйство — во временную папку, после сборки удаляется
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+    msg "Сборка: $name ($src)"
 
-pyi_args=(
-    --onefile
-    --windowed
-    --noconfirm
-    --name "$name"
-    --distpath "$tmp/dist"
-    --workpath "$tmp/work"
-    --specpath "$tmp/spec"
-)
+    binding="$(detect_qt "$src")"
+    if [[ -n "$binding" ]]; then
+        msg "Обнаружен GUI-фреймворк: $binding"
+    else
+        warn "Qt-байндинг в импортах не обнаружен — собираю без дополнительных флагов"
+    fi
 
-case "$binding" in
-    PyQt5)   pyi_args+=(--hidden-import PyQt5) ;;
-    PyQt6)   pyi_args+=(--hidden-import PyQt6) ;;
-    PySide2) pyi_args+=(--hidden-import PySide2) ;;
-    PySide6) pyi_args+=(--hidden-import PySide6) ;;
-esac
+    # Всё сборочное хозяйство — во временную папку, после сборки удаляется.
+    # tmp намеренно не local: trap EXIT сработает уже после выхода из функции.
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
 
-# Параметры из build.conf: общие + персональные для этой утилиты
-extra=()
-if [[ ${#all_extra[@]} -gt 0 ]]; then
-    extra+=("${all_extra[@]}")
-fi
-conf_val=""
-for i in "${!conf_keys[@]}"; do
-    if [[ "${conf_keys[i]}" == "$name" ]]; then
-        conf_val="${conf_vals[i]}"
-        break
+    pyi_args=(
+        --onefile
+        --windowed
+        --noconfirm
+        --name "$name"
+        --distpath "$tmp/dist"
+        --workpath "$tmp/work"
+        --specpath "$tmp/spec"
+    )
+
+    case "$binding" in
+        PyQt5)   pyi_args+=(--hidden-import PyQt5) ;;
+        PyQt6)   pyi_args+=(--hidden-import PyQt6) ;;
+        PySide2) pyi_args+=(--hidden-import PySide2) ;;
+        PySide6) pyi_args+=(--hidden-import PySide6) ;;
+    esac
+
+    # Параметры из build.conf: общие + персональные для этой утилиты
+    if [[ ${#all_extra[@]} -gt 0 ]]; then
+        extra+=("${all_extra[@]}")
+    fi
+    conf_val=""
+    for conf_i in "${!conf_keys[@]}"; do
+        if [[ "${conf_keys[conf_i]}" == "$name" ]]; then
+            conf_val="${conf_vals[conf_i]}"
+            break
+        fi
+    done
+    if [[ -n "$conf_val" ]]; then
+        eval "extra+=($conf_val)" || die "build.conf: не разобрать значение для «$name»: $conf_val"
+    fi
+    if [[ ${#extra[@]} -gt 0 ]]; then
+        msg "Доп. параметры: ${extra[*]}"
+        pyi_args+=("${extra[@]}")
+    fi
+
+    # PyInstaller разрешает относительные пути в --add-data/--add-binary
+    # и --icon относительно папки spec-файла, а не текущего каталога,
+    # поэтому поднимаем их до абсолютных (база — UTILS_DIR). Благодаря
+    # этому в build.conf можно писать просто:  demo_tool = --add-data data.txt:data
+    fix_paths() {
+        local -a in=("${pyi_args[@]}") out=()
+        local i=0 n=${#in[@]} a next pair src dst pfx
+        while (( i < n )); do
+            a="${in[i]}"
+            case "$a" in
+                --add-data|--add-binary)
+                    next="${in[i + 1]:-}"
+                    if [[ "$next" == *:* && "$next" != *";"* ]]; then
+                        src="${next%%:*}"; dst="${next#*:}"
+                        [[ "$src" != /* ]] && next="$UTILS_DIR/$src:$dst"
+                    fi
+                    if [[ -n "$next" ]]; then out+=("$a" "$next"); i=$((i + 2)); else out+=("$a"); i=$((i + 1)); fi ;;
+                --add-data=*|--add-binary=*)
+                    pfx="${a%%=*}"; pair="${a#*=}"
+                    if [[ "$pair" == *:* && "$pair" != *";"* ]]; then
+                        src="${pair%%:*}"; dst="${pair#*:}"
+                        [[ "$src" != /* ]] && pair="$UTILS_DIR/$src:$dst"
+                    fi
+                    out+=("$pfx=$pair"); i=$((i + 1)) ;;
+                --icon|--manifest|--version-file)
+                    next="${in[i + 1]:-}"
+                    [[ "$next" != /* && -n "$next" && -f "$UTILS_DIR/$next" ]] && next="$UTILS_DIR/$next"
+                    if [[ -n "$next" ]]; then out+=("$a" "$next"); i=$((i + 2)); else out+=("$a"); i=$((i + 1)); fi ;;
+                --icon=*|--manifest=*|--version-file=*)
+                    pfx="${a%%=*}"; next="${a#*=}"
+                    [[ "$next" != /* && -f "$UTILS_DIR/$next" ]] && next="$UTILS_DIR/$next"
+                    out+=("$pfx=$next"); i=$((i + 1)) ;;
+                *) out+=("$a"); i=$((i + 1)) ;;
+            esac
+        done
+        pyi_args=("${out[@]}")
+    }
+    fix_paths
+
+    # cd в папку исходников, чтобы PyInstaller увидел соседние модули,
+    # которые утилита импортирует (общие хелперы и т.п.)
+    (
+        cd "$UTILS_DIR"
+        "$PYTHON" -m PyInstaller "${pyi_args[@]}" "$src"
+    )
+
+    # На macOS PyInstaller с --windowed собирает .app-бандл, а не отдельный
+    # исполняемый файл, поэтому результат переносим как папку.
+    app="$tmp/dist/$name.app"
+    if [[ -d "$app" ]]; then
+        mkdir -p "$DEST_DIR"
+        rm -rf "$DEST_DIR/$name.app"
+        mv -f "$app" "$DEST_DIR/"
+        msg "Готово: $DEST_DIR/$name.app ($(du -sh "$DEST_DIR/$name.app" | cut -f1))"
+        return 0
+    fi
+
+    bin="$tmp/dist/$name"
+    [[ -s "$bin" ]] || die "Сборка не удалась: бинарник не создан или пустой"
+
+    # -------------------- Перенос результата -------------------
+    mkdir -p "$DEST_DIR"
+    mv -f "$bin" "$DEST_DIR/$name"
+    chmod +x "$DEST_DIR/$name"
+
+    msg "Готово: $DEST_DIR/$name ($(du -h "$DEST_DIR/$name" | cut -f1))"
+}
+
+total=${#selected_files[@]}
+built=0
+failed=0
+failed_list=""
+
+for file in "${selected_files[@]}"; do
+    if ( build_one "$file" ); then
+        built=$((built + 1))
+    else
+        failed=$((failed + 1))
+        failed_list="${failed_list}${file%.py} "
+        warn "Не удалось собрать: ${file%.py}"
     fi
 done
-if [[ -n "$conf_val" ]]; then
-    eval "extra+=($conf_val)" || die "build.conf: не разобрать значение для «$name»: $conf_val"
-fi
-if [[ ${#extra[@]} -gt 0 ]]; then
-    msg "Доп. параметры: ${extra[*]}"
-    pyi_args+=("${extra[@]}")
-fi
 
-# PyInstaller разрешает относительные пути в --add-data/--add-binary
-# и --icon относительно папки spec-файла, а не текущего каталога,
-# поэтому поднимаем их до абсолютных (база — UTILS_DIR). Благодаря
-# этому в build.conf можно писать просто:  demo_tool = --add-data data.txt:data
-fix_paths() {
-    local -a in=("${pyi_args[@]}") out=()
-    local i=0 n=${#in[@]} a next pair src dst pfx
-    while (( i < n )); do
-        a="${in[i]}"
-        case "$a" in
-            --add-data|--add-binary)
-                next="${in[i + 1]:-}"
-                if [[ "$next" == *:* && "$next" != *";"* ]]; then
-                    src="${next%%:*}"; dst="${next#*:}"
-                    [[ "$src" != /* ]] && next="$UTILS_DIR/$src:$dst"
-                fi
-                if [[ -n "$next" ]]; then out+=("$a" "$next"); i=$((i + 2)); else out+=("$a"); i=$((i + 1)); fi ;;
-            --add-data=*|--add-binary=*)
-                pfx="${a%%=*}"; pair="${a#*=}"
-                if [[ "$pair" == *:* && "$pair" != *";"* ]]; then
-                    src="${pair%%:*}"; dst="${pair#*:}"
-                    [[ "$src" != /* ]] && pair="$UTILS_DIR/$src:$dst"
-                fi
-                out+=("$pfx=$pair"); i=$((i + 1)) ;;
-            --icon|--manifest|--version-file)
-                next="${in[i + 1]:-}"
-                [[ "$next" != /* && -n "$next" && -f "$UTILS_DIR/$next" ]] && next="$UTILS_DIR/$next"
-                if [[ -n "$next" ]]; then out+=("$a" "$next"); i=$((i + 2)); else out+=("$a"); i=$((i + 1)); fi ;;
-            --icon=*|--manifest=*|--version-file=*)
-                pfx="${a%%=*}"; next="${a#*=}"
-                [[ "$next" != /* && -f "$UTILS_DIR/$next" ]] && next="$UTILS_DIR/$next"
-                out+=("$pfx=$next"); i=$((i + 1)) ;;
-            *) out+=("$a"); i=$((i + 1)) ;;
-        esac
-    done
-    pyi_args=("${out[@]}")
-}
-fix_paths
-
-# cd в папку исходников, чтобы PyInstaller увидел соседние модули,
-# которые утилита импортирует (общие хелперы и т.п.)
-(
-    cd "$UTILS_DIR"
-    "$PYTHON" -m PyInstaller "${pyi_args[@]}" "$src"
-)
-
-# На macOS PyInstaller с --windowed собирает .app-бандл, а не отдельный
-# исполняемый файл, поэтому результат переносим как папку.
-app="$tmp/dist/$name.app"
-if [[ -d "$app" ]]; then
-    mkdir -p "$DEST_DIR"
-    rm -rf "$DEST_DIR/$name.app"
-    mv -f "$app" "$DEST_DIR/"
-    msg "Готово: $DEST_DIR/$name.app ($(du -sh "$DEST_DIR/$name.app" | cut -f1))"
-    exit 0
+if (( total > 1 )); then
+    if (( failed == 0 )); then
+        msg "Готово: собрано $built из $total"
+    else
+        warn "Собрано $built из $total, с ошибками: $failed_list"
+    fi
 fi
 
-bin="$tmp/dist/$name"
-[[ -s "$bin" ]] || die "Сборка не удалась: бинарник не создан или пустой"
-
-# -------------------- Перенос результата -------------------
-mkdir -p "$DEST_DIR"
-mv -f "$bin" "$DEST_DIR/$name"
-chmod +x "$DEST_DIR/$name"
-
-msg "Готово: $DEST_DIR/$name ($(du -h "$DEST_DIR/$name" | cut -f1))"
+(( failed == 0 )) || exit 1

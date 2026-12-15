@@ -61,8 +61,10 @@
 Предпочтительный способ:
 
 ```bash
-./build_utils.sh                # интерактивное меню
+./build_utils.sh                # интерактивное меню (можно выбрать несколько)
 ./build_utils.sh pdf_image_extractor
+./build_utils.sh pdf_image_extractor images_to_pdf   # несколько утилит
+./build_utils.sh 1 3 5          # то же по номерам (или 1-3, 1,3,5)
 ./build_utils.sh --help
 ```
 
