@@ -58,6 +58,8 @@ TOOLS = [
     ("translit_converter", "translit_converter.py"),
     ("video_to_srt", "video_to_srt.py"),
     ("adb_commands", "adb_commands.py"),
+    ("download_counter", "download_counter.py"),
+    ("links_downloader", "links_downloader.py"),
 ]
 
 

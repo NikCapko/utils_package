@@ -17,6 +17,8 @@
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие и подгонка под A4. |
 | `video_to_srt.py` | Распознавание речи Whisper: видео → `.srt`. |
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве. |
+| `download_counter.py` | Скачивание файлов по ссылке со счётчиком. |
+| `links_downloader.py` | Скачивание файлов по списку ссылок. |
 
 Лаунчеры: `launcher.py` — обычное окно, `launcher_tray.py` — иконка в трее.
 

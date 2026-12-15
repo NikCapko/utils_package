@@ -45,8 +45,8 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPalette,
-    QPixmap,
     QPen,
+    QPixmap,
 )
 from PySide6.QtWidgets import QApplication, QHBoxLayout, QToolButton, QWidget
 
@@ -175,6 +175,22 @@ QTextEdit {
     padding: 6px;
     color: $text_soft;
     selection-background-color: $selection;
+}
+QSpinBox {
+    background-color: $field;
+    border: 1px solid $border;
+    border-radius: 6px;
+    padding: 5px 22px 5px 6px;
+    color: $text;
+    selection-background-color: $selection;
+}
+QSpinBox:focus {
+    border-color: $accent;
+}
+QSpinBox:disabled {
+    background-color: $panel;
+    color: $disabled_text;
+    border-color: $disabled_border;
 }
 QPlainTextEdit {
     background-color: $field;
@@ -354,6 +370,117 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 
 DARK_STYLE = _QSS.substitute(DARK_COLORS)
 LIGHT_STYLE = _QSS.substitute(LIGHT_COLORS)
+
+# ---------- Стрелки QSpinBox ----------
+# Если поле оформлено через QSS, Qt перестаёт рисовать стрелки кнопок сам,
+# поэтому стрелки рисуются в PNG под текущую тему и подставляются в стиль.
+
+_SPIN_QSS = string.Template(
+    """
+QSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 20px;
+    border: none;
+    border-left: 1px solid $border;
+    border-top-right-radius: 5px;
+    background-color: $button_bg;
+}
+QSpinBox::up-button:hover { background-color: $button_hover; }
+QSpinBox::up-button:pressed { background-color: $panel; }
+QSpinBox::up-button:disabled { background-color: $panel; }
+QSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 20px;
+    border: none;
+    border-left: 1px solid $border;
+    border-bottom-right-radius: 5px;
+    background-color: $button_bg;
+}
+QSpinBox::down-button:hover { background-color: $button_hover; }
+QSpinBox::down-button:pressed { background-color: $panel; }
+QSpinBox::down-button:disabled { background-color: $panel; }
+QSpinBox::up-arrow {
+    image: url("$up");
+    width: 11px;
+    height: 7px;
+}
+QSpinBox::up-arrow:disabled {
+    image: url("$up_off");
+    width: 11px;
+    height: 7px;
+}
+QSpinBox::down-arrow {
+    image: url("$down");
+    width: 11px;
+    height: 7px;
+}
+QSpinBox::down-arrow:disabled {
+    image: url("$down_off");
+    width: 11px;
+    height: 7px;
+}
+"""
+)
+
+
+# Версия геометрии стрелок: при изменении рисунка имя файла в кэше меняется.
+_SPIN_ARROW_VERSION = 1
+
+
+def _cache_dir() -> Path:
+    xdg = os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")
+    return Path(xdg) / "utils-launcher"
+
+
+def _draw_spin_arrow(path: Path, color: str, up: bool) -> bool:
+    """Рисует треугольник-стрелку и сохраняет его в PNG."""
+    # Канва 32×20 повторяет пропорции картинки в QSS (11×7 px).
+    pixmap = QPixmap(32, 20)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(color))
+    arrow = QPainterPath()
+    if up:
+        arrow.moveTo(3, 17)
+        arrow.lineTo(29, 17)
+        arrow.lineTo(16, 3)
+    else:
+        arrow.moveTo(3, 3)
+        arrow.lineTo(29, 3)
+        arrow.lineTo(16, 17)
+    arrow.closeSubpath()
+    painter.drawPath(arrow)
+    painter.end()
+    return pixmap.save(str(path), "PNG")
+
+
+def _spin_style(theme: str) -> str:
+    """Стиль кнопок QSpinBox со стрелками; пустая строка при сбое."""
+    colors = LIGHT_COLORS if theme == THEME_LIGHT else DARK_COLORS
+    directory = _cache_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return ""
+
+    paths: dict[str, str] = {}
+    for name, up in (("up", True), ("down", False)):
+        for key, state in (("text", ""), ("disabled_text", "_off")):
+            color = colors[key]
+            path = directory / (
+                f"spin_v{_SPIN_ARROW_VERSION}_{name}{state}_{theme}_"
+                f"{color.lstrip('#')}.png"
+            )
+            if not path.is_file() and not _draw_spin_arrow(path, color, up):
+                return ""
+            paths[f"{name}{state}"] = path.as_posix()
+
+    return _SPIN_QSS.substitute({**colors, **paths})
 
 # ---------- Стили кнопок ----------
 
@@ -611,7 +738,7 @@ def apply_theme(app, theme: str | None = None) -> str:
     if app.style().objectName() != "Fusion":
         app.setStyle("Fusion")
     app.setPalette(_palette(theme_colors()))
-    app.setStyleSheet(style_for(_current_theme))
+    app.setStyleSheet(style_for(_current_theme) + _spin_style(_current_theme))
     _restyle_buttons(app)
     for widget in app.allWidgets():
         widget.update()

@@ -22,6 +22,7 @@
 | --- | --- |
 | `_styles.py` | Общие тёмная и светлая темы, палитра, стили кнопок, переключатель темы. Импортируется всеми утилитами. |
 | `_whisper_worker.py` | Воркер распознавания речи; запускается отдельным процессом из whisper-venv. |
+| `_download.py` | Общая логика скачивания по HTTP для `download_counter.py` и `links_downloader.py`. |
 | `book_description_correct.py` | Редактор текста с нумерацией строк. |
 | `case_converter.py` | Преобразование регистра текста. |
 | `translit_converter.py` | Транслитерация латиница → кириллица. |
@@ -31,6 +32,8 @@
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие, подгонка под A4. |
 | `video_to_srt.py` | GUI для Whisper: видео → `.srt` (ffmpeg + whisper). |
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве: выбор устройства, сохранённые команды. |
+| `download_counter.py` | Скачивание файлов по ссылке со счётчиком (`{n}` или последнее число в адресе). |
+| `links_downloader.py` | Скачивание файлов по нескольким ссылкам (по одной на строку). |
 | `launcher.py` | Оконный лаунчер со списком утилит. |
 | `launcher_tray.py` | Трей-лаунчер по JSON-конфигу. |
 | `requirements.txt` | Зависимости для pip (PySide6, PyMuPDF, Pillow, pystray). |
