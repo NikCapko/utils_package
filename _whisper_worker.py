@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Извлечение субтитров из видео через Whisper.
 
-Технический воркер для video_to_srt.py. Запускается интерпретатором
-из отдельного окружения whisper/torch (путь задаёт video_to_srt.py
-через WHISPER_PYTHON), поэтому PySide6 здесь не нужен.
+Технический воркер для video_to_srt.py. На Linux запускается
+интерпретатором из отдельного окружения whisper/torch (путь задаёт
+video_to_srt.py через WHISPER_PYTHON), поэтому PySide6 здесь не нужен.
+На macOS тот же файл запускается текущим python и передаёт работу
+`_whisper_macos.py` (whisper.cpp, Metal); torch и numpy там не нужны.
 
-Обработка:
+Linux-обработка:
   1. ffmpeg извлекает моно-аудио 16 кГц во временный WAV;
   2. по уровню сигнала ищутся паузы, и файл режется на куски ~30 с
      по середине тишины (слова не обрываются на границах);
@@ -22,6 +24,9 @@
     видеопамяти, поэтому на слабых картах помещаются модели крупнее;
   * whisper — openai-whisper на torch (fp32, fp16 только на RTX/Ampere+);
   * auto (по умолчанию) — faster-whisper, если он установлен в окружении.
+
+На macOS аргумент --engine игнорируется: используется whisper.cpp
+(см. _whisper_macos.py).
 
 Протокол общения с GUI: строки JSON в stdout с префиксом MARK.
 Служебный вывод ffmpeg/whisper уходит в stderr.
@@ -47,8 +52,6 @@ import wave
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-
-import numpy as np
 
 MARK = "@@WHISPER@@"
 DEFAULT_CHUNK_SECONDS = 30
@@ -240,6 +243,8 @@ def extract_audio(video: Path, audio_path: Path, duration: float | None, report)
 
 def analyze_silence(audio_path: Path, report) -> tuple[float, list[tuple[float, float]]]:
     """Возвращает длительность и интервалы тишины (по уровню сигнала)."""
+    import numpy as np
+
     with wave.open(str(audio_path), "rb") as wav:
         if wav.getsampwidth() != 2:
             return wav.getnframes() / wav.getframerate(), []
@@ -366,6 +371,8 @@ def slice_audio(
 
 def is_silent(chunk_path: Path) -> bool:
     """Кусок без полезного сигнала — Whisper можно не вызывать."""
+    import numpy as np
+
     try:
         with wave.open(str(chunk_path), "rb") as wav:
             if wav.getsampwidth() != 2:
@@ -453,6 +460,10 @@ def model_memory(model: str, engine: str = "whisper") -> tuple[float, float] | N
 
 def engine_available(engine: str) -> bool:
     """Есть ли движок в окружении whisper."""
+    if engine == "cpp":
+        from _whisper_macos import find_binary
+
+        return find_binary() is not None
     if engine == "faster":
         try:
             import faster_whisper  # noqa: F401 — проверка установки
@@ -464,6 +475,8 @@ def engine_available(engine: str) -> bool:
 
 def resolve_engine(requested: str) -> tuple[str, str]:
     """Какой движок будет использован: (движок, пояснение для лога)."""
+    if sys.platform == "darwin":
+        return "cpp", ""
     if requested == "whisper":
         return "whisper", ""
     if requested == "faster":
@@ -509,6 +522,11 @@ def faster_cache_dir(model: str) -> Path | None:
 
 def probe_device(models: list[str], engine: str = "auto") -> dict:
     """Сведения об устройстве, о движке и о том, какие модели поместятся на GPU."""
+    if sys.platform == "darwin":
+        from _whisper_macos import probe
+
+        return probe(models)
+
     import torch
 
     resolved, engine_note = resolve_engine(engine)
@@ -1035,6 +1053,8 @@ def transcribe_chunk(model, chunk: Path, language: str | None, fp16: bool):
 
 def read_samples(path: Path) -> np.ndarray:
     """PCM 16 кГц моно из WAV в float32 [-1, 1] для faster-whisper."""
+    import numpy as np
+
     with wave.open(str(path), "rb") as wav:
         data = wav.readframes(wav.getnframes())
     return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
@@ -1268,6 +1288,35 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
         send(type="progress", percent=round(overall * 100, 1))
 
     try:
+        if sys.platform == "darwin":
+            from _whisper_macos import transcribe_video
+
+            language = None if args.language in ("auto", "") else args.language
+            send(type="stage", stage="transcribe", text="Распознавание речи (Metal)…")
+            segments, language, srt_path = transcribe_video(
+                video,
+                tmp_dir,
+                args.model,
+                language,
+                args.lang_suffix,
+                report,
+                log,
+            )
+            log(f"Субтитры сохранены: {srt_path} (реплик: {segments})")
+            send(
+                type="done",
+                file=str(video),
+                srt=str(srt_path),
+                segments=segments,
+                language=language,
+            )
+            return {
+                "video": str(video),
+                "srt": str(srt_path),
+                "segments": segments,
+                "language": language,
+            }
+
         audio_path = tmp_dir / "audio.wav"
         extract_audio(video, audio_path, duration, report)
 
@@ -1319,9 +1368,9 @@ def parse_args(argv=None):
     parser.add_argument("--language", default="auto")
     parser.add_argument(
         "--engine",
-        choices=("auto", "faster", "whisper"),
+        choices=("auto", "faster", "whisper", "cpp"),
         default="auto",
-        help="движок распознавания: faster-whisper, openai-whisper или авто",
+        help="движок: faster-whisper, openai-whisper, whisper.cpp или авто",
     )
     parser.add_argument("--chunk-seconds", type=int, default=DEFAULT_CHUNK_SECONDS)
     parser.add_argument("--no-lang-suffix", dest="lang_suffix", action="store_false")

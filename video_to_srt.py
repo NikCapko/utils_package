@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
 """Видео → субтитры (Whisper).
 
-GUI над воркером `_whisper_worker.py` (окружение whisper/torch
-задаётся переменной `WHISPER_PYTHON`):
-  * ffmpeg извлекает моно-аудио 16 кГц;
-  * faster-whisper распознаёт весь файл с VAD, openai-whisper режет
-    аудио на куски по паузам; движок выбирается в окне;
-  * рядом с видео появляется `.srt` (по умолчанию с кодом языка).
+GUI над `_whisper_worker.py`; способ извлечения зависит от платформы:
 
-Модель считается на видеокарте, если она в неё помещается, иначе на
-процессоре. Сведения об устройстве GUI узнаёт у воркера (`--probe`) и
-заранее предупреждает о медленном варианте.
+* Linux — ffmpeg и Python-окружение whisper/torch (путь задаётся
+  переменной `WHISPER_PYTHON`), движок faster-whisper или openai-whisper;
+* macOS — whisper.cpp (Metal) и встроенные avconvert/afconvert,
+  Python-venv с torch не нужен.
 
-Само распознавание выполняется в отдельном процессе интерпретатором
-из whisper-venv (PySide6 там нет), поэтому GUI остаётся отзывчивым.
+Рядом с видео появляется `.srt` (по умолчанию с кодом языка).
+На Linux модель считается на видеокарте, если помещается, иначе на
+процессоре; сведения об устройстве GUI узнаёт у воркера (`--probe`).
+Само распознавание идёт в отдельном процессе, поэтому GUI остаётся
+отзывчивым.
 """
 
 import json
@@ -64,6 +63,10 @@ from _styles import (
     button_done_style,
     button_idle_style,
 )
+
+IS_MACOS = sys.platform == "darwin"
+if IS_MACOS:
+    from _whisper_macos import find_binary as find_whisper_cpp
 
 # ---------- Константы ----------
 VIDEO_EXTS = {
@@ -118,15 +121,21 @@ MODELS = [
     ("medium — точнее, медленнее", "medium"),
     ("medium.en — английский, точнее medium", "medium.en"),
     ("large-v3-turbo — почти large-v3, но быстрее", "turbo"),
-    ("distil-large-v3 — английский, быстрый (faster-whisper)", "distil-large-v3"),
     ("large-v3 — максимальная точность", "large-v3"),
 ]
+if not IS_MACOS:
+    # distil-* поддерживает только faster-whisper; в whisper.cpp такой модели нет.
+    MODELS.insert(
+        7, ("distil-large-v3 — английский, быстрый (faster-whisper)", "distil-large-v3")
+    )
 
 ENGINES = [
     ("Авто — faster-whisper, если установлен", "auto"),
     ("faster-whisper — int8, меньше памяти", "faster"),
     ("openai-whisper — torch, fp32", "whisper"),
 ]
+if IS_MACOS:
+    ENGINES = [("whisper.cpp — Metal (macOS)", "cpp")]
 
 LANGUAGES = [
     ("Автоопределение", "auto"),
@@ -158,6 +167,21 @@ def worker_script() -> Path:
     else:
         base = Path(__file__).resolve().parent
     return base / "_whisper_worker.py"
+
+
+def worker_program() -> Path | None:
+    """Чей интерпретатор запускает воркер.
+
+    Linux — python из whisper-venv (CUDA/torch), macOS — текущий python
+    или python3 из PATH: macOS-ветке воркера нужна только стандартная
+    библиотека.
+    """
+    if not IS_MACOS:
+        return WHISPER_PYTHON
+    if not getattr(sys, "frozen", False):
+        return Path(sys.executable)
+    found = shutil.which("python3")
+    return Path(found) if found else None
 
 
 # ---------- Виджеты ----------
@@ -314,12 +338,20 @@ class MainWindow(QWidget):
         self.device_label.hide()
         layout.addWidget(self.device_label)
 
-        hint = QLabel(
-            "Субтитры сохраняются рядом с видео. Первый запуск выбранной "
-            "модели может занять время (загрузка в ~/.cache/whisper или "
-            "~/.cache/huggingface для faster-whisper).\n"
-            f"Whisper: {WHISPER_PYTHON}"
-        )
+        if IS_MACOS:
+            hint_text = (
+                "Субтитры сохраняются рядом с видео. Распознавание: "
+                "whisper.cpp на Metal; модели — в "
+                "~/Library/Application Support/utils-launcher/models."
+            )
+        else:
+            hint_text = (
+                "Субтитры сохраняются рядом с видео. Первый запуск выбранной "
+                "модели может занять время (загрузка в ~/.cache/whisper или "
+                "~/.cache/huggingface для faster-whisper).\n"
+                f"Whisper: {WHISPER_PYTHON}"
+            )
+        hint = QLabel(hint_text)
         hint.setObjectName("hint")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -456,7 +488,16 @@ class MainWindow(QWidget):
             )
             return
 
-        if not WHISPER_PYTHON.is_file():
+        if IS_MACOS:
+            if find_whisper_cpp() is None:
+                QMessageBox.critical(
+                    self,
+                    "Не найден whisper.cpp",
+                    "Для извлечения субтитров на macOS нужен whisper.cpp:\n"
+                    "brew install whisper-cpp",
+                )
+                return
+        elif not WHISPER_PYTHON.is_file():
             QMessageBox.critical(
                 self,
                 "Не найден Whisper",
@@ -464,6 +505,15 @@ class MainWindow(QWidget):
                 f"{WHISPER_PYTHON}\n\n"
                 "Укажите путь к python из окружения с whisper "
                 "в переменной WHISPER_PYTHON.",
+            )
+            return
+
+        program = worker_program()
+        if program is None or not program.is_file():
+            QMessageBox.critical(
+                self,
+                "Не найден python",
+                "Не удалось найти интерпретатор python3 для воркера.",
             )
             return
 
@@ -486,7 +536,7 @@ class MainWindow(QWidget):
             probe.deleteLater()
 
         note = self._model_note()
-        if note:
+        if note and not IS_MACOS:
             answer = QMessageBox.warning(
                 self,
                 "Модель не поместится в видеопамять",
@@ -545,7 +595,7 @@ class MainWindow(QWidget):
         env.insert("PYTHONIOENCODING", "utf-8")
 
         proc = QProcess(self)
-        proc.setProgram(str(WHISPER_PYTHON))
+        proc.setProgram(str(program))
         proc.setArguments(args)
         proc.setProcessEnvironment(env)
         proc.setProcessChannelMode(QProcess.SeparateChannels)
@@ -587,9 +637,10 @@ class MainWindow(QWidget):
         self._probe_device()
 
     def _probe_device(self):
-        """Узнаёт у воркера устройство и модели, которые поместятся на видеокарту."""
+        """Узнаёт у воркера устройство и доступность моделей."""
         script = worker_script()
-        if not WHISPER_PYTHON.is_file() or not script.is_file():
+        program = worker_program()
+        if program is None or not program.is_file() or not script.is_file():
             return
 
         probe = self.probe_proc
@@ -609,7 +660,7 @@ class MainWindow(QWidget):
             args += ["--model", value]
 
         proc = QProcess(self)
-        proc.setProgram(str(WHISPER_PYTHON))
+        proc.setProgram(str(program))
         proc.setArguments(args)
         proc.setProcessChannelMode(QProcess.MergedChannels)
         proc.finished.connect(self._on_probe_finished)
@@ -732,21 +783,28 @@ class MainWindow(QWidget):
 
     def _on_proc_error(self, error):
         if error == QProcess.FailedToStart:
-            self.log.append(
-                "❌ Не удалось запустить интерпретатор Whisper: "
-                f"{WHISPER_PYTHON}"
-            )
-            self.errors.append("интерпретатор Whisper не запустился")
+            program = worker_program() or Path(sys.executable)
+            if IS_MACOS:
+                title = "Не удалось запустить python для воркера"
+                details = (
+                    "Проверьте, что python3 доступен в PATH "
+                    "(xcode-select --install или Homebrew)."
+                )
+            else:
+                title = "Не удалось запустить интерпретатор Whisper"
+                details = (
+                    "Проверьте путь или задайте переменную окружения "
+                    "WHISPER_PYTHON."
+                )
+            self.log.append(f"❌ {title}: {program}")
+            self.errors.append("воркер не запустился")
             self.proc = None
             self.status_label.setText("Ошибка")
             self._update_controls()
             QMessageBox.critical(
                 self,
                 "Ошибка запуска",
-                "Не удалось запустить интерпретатор Whisper:\n"
-                f"{WHISPER_PYTHON}\n\n"
-                "Проверьте путь или задайте переменную окружения "
-                "WHISPER_PYTHON.",
+                f"{title}:\n{program}\n\n{details}",
             )
 
     def _on_finished(self, exit_code: int, exit_status):
@@ -779,12 +837,21 @@ class MainWindow(QWidget):
                 "Подробности выше."
             )
             if not self.results:
+                if IS_MACOS:
+                    hint = (
+                        "Подробности в логе. Проверьте, что whisper.cpp "
+                        "установлен (brew install whisper-cpp), а модель "
+                        "доступна или скачивается."
+                    )
+                else:
+                    hint = (
+                        "Подробности в логе. Проверьте, что whisper установлен "
+                        "в выбранном venv и ffmpeg доступен в PATH."
+                    )
                 QMessageBox.critical(
                     self,
                     "Ошибка",
-                    "Не удалось создать субтитры.\n\n"
-                    "Подробности в логе. Проверьте, что whisper установлен "
-                    "в выбранном venv и ffmpeg доступен в PATH.",
+                    "Не удалось создать субтитры.\n\n" + hint,
                 )
 
         self._update_controls()
@@ -833,7 +900,7 @@ class MainWindow(QWidget):
         self.remove_btn.setEnabled(not busy)
         self.clear_btn.setEnabled(not busy)
         self.model_combo.setEnabled(not busy)
-        self.engine_combo.setEnabled(not busy)
+        self.engine_combo.setEnabled(not busy and not IS_MACOS)
         self.lang_combo.setEnabled(not busy)
         self.lang_suffix_cb.setEnabled(not busy)
         self.count_label.setText(f"Видео: {self.video_list.count()}")

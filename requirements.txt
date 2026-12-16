@@ -12,6 +12,7 @@ Pillow>=10.0
 # launcher_tray.py.
 pystray>=0.19
 
-# video_to_srt.py запускает _whisper_worker.py в отдельном окружении
-# (путь задаётся WHISPER_PYTHON), поэтому numpy, torch и
+# video_to_srt.py на Linux запускает _whisper_worker.py в отдельном
+# окружении (путь задаётся WHISPER_PYTHON), поэтому numpy, torch и
 # openai-whisper сюда не входят: там нужны версии под конкретное железо.
+# На macOS используется whisper.cpp (brew install whisper-cpp).

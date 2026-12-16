@@ -23,7 +23,8 @@ faster-whisper`): он даёт режим int8 и заметно меньше �
 | Файл | Назначение |
 | --- | --- |
 | `_styles.py` | Общие тёмная и светлая темы, палитра, стили кнопок, переключатель темы. Импортируется всеми утилитами. |
-| `_whisper_worker.py` | Воркер распознавания речи; запускается отдельным процессом из whisper-venv. |
+| `_whisper_worker.py` | Воркер распознавания речи; на Linux запускается из whisper-venv, на macOS передаёт работу `_whisper_macos.py`. |
+| `_whisper_macos.py` | Ветка macOS: whisper.cpp (Metal), avconvert/afconvert, скачивание ggml-моделей. |
 | `_download.py` | Общая логика скачивания по HTTP для `download_counter.py` и `links_downloader.py`. |
 | `book_description_correct.py` | Редактор текста с нумерацией строк. |
 | `case_converter.py` | Преобразование регистра текста. |
@@ -32,7 +33,7 @@ faster-whisper`): он даёт режим int8 и заметно меньше �
 | `unicode_escape.py` | Декодирование `\uXXXX`-последовательностей. |
 | `pdf_image_extractor.py` | Извлечение изображений из PDF (PyMuPDF, очередь заданий). |
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие, подгонка под A4. |
-| `video_to_srt.py` | GUI для Whisper: видео → `.srt` (ffmpeg; движки faster-whisper или openai-whisper). |
+| `video_to_srt.py` | GUI для Whisper: видео → `.srt` (Linux — faster-whisper/openai-whisper, macOS — whisper.cpp). |
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве: выбор устройства, сохранённые команды. |
 | `download_counter.py` | Скачивание файлов по ссылке со счётчиком (`{n}` или последнее число в адресе). |
 | `links_downloader.py` | Скачивание файлов по нескольким ссылкам (по одной на строку). |
@@ -53,10 +54,12 @@ faster-whisper`): он даёт режим int8 и заметно меньше �
 Из кода утилиты запускаются тем же интерпретатором из `.venv`.
 `launcher.py` сам определяет папку с утилитами: `$UTILS_DIR`, затем
 папка рядом с бинарником (сборка PyInstaller), затем папка скрипта.
-Жёстких путей с именем пользователя нет. Для `video_to_srt.py`
+Жёстких путей с именем пользователя нет. На Linux для `video_to_srt.py`
 интерпретатор whisper ищется в `~/Projects/whisper/venv/bin/python`
-и `/mnt/Projects/whisper/venv/bin/python`; путь можно задать
-переменной `WHISPER_PYTHON`.
+и `/mnt/Projects/whisper/venv/bin/python` (переопределяется
+`WHISPER_PYTHON`). На macOS нужен `whisper.cpp` (`brew install
+whisper-cpp`), путь к бинарнику — `WHISPER_CPP`, к модели —
+`WHISPER_MODEL`; Python-venv с torch не используется.
 
 ## Сборка
 
@@ -81,7 +84,7 @@ Qt-байндинг и кладёт бинарники в `~/bin/utils`. Пап�
 
 ```ini
 all = --log-level WARN
-video_to_srt = --add-data "_whisper_worker.py:."
+video_to_srt = --add-data "_whisper_worker.py:." --add-data "_whisper_macos.py:."
 ```
 
 `build.sh` — устаревший вариант с захардкоженным списком утилит,
@@ -129,12 +132,13 @@ video_to_srt = --add-data "_whisper_worker.py:."
 - Внешние зависимости не ставятся автоматически: `ffmpeg`,
   Ghostscript (`gs`), ImageMagick (`convert`/`magick`), whisper/torch
   в отдельном окружении (`WHISPER_PYTHON`), `adb`
-  (Android platform-tools).
-- `video_to_srt.py` использует видеокарту, только если модель в неё
-  помещается (оценка по свободной видеопамяти в `_whisper_worker.py`),
-  иначе считает на процессоре; нехватка памяти при загрузке или
-  распознавании тоже переводит модель на процессор. fp16 включается
-  только на RTX/Ampere+ — на GTX 1650 он даёт испорченный текст.
+  (Android platform-tools), `whisper.cpp` на macOS.
+- `video_to_srt.py` на Linux использует видеокарту, только если модель
+  в неё помещается (оценка по свободной видеопамяти в
+  `_whisper_worker.py`), иначе считает на процессоре; нехватка памяти
+  при загрузке или распознавании тоже переводит модель на процессор.
+  fp16 включается только на RTX/Ampere+ — на GTX 1650 он даёт
+  испорченный текст.
   faster-whisper считает в int8, поэтому на той же карте помещаются
   medium и large-v3; `int8_float16` включается только на RTX/Ampere+,
   на GTX 16xx он тоже даёт мусор. По умолчанию выбран английский язык
@@ -146,8 +150,13 @@ video_to_srt = --add-data "_whisper_worker.py:."
   Модели openai-whisper качаются в `~/.cache/whisper`, модели
   faster-whisper — в `~/.cache/huggingface`; без сети доступны только
   уже скачанные (GUI показывает это до запуска).
-- Для `video_to_srt.py` в `build.conf` обязателен
-  `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
+- На macOS `video_to_srt.py` работает через `whisper.cpp` и встроенные
+  `avconvert`/`afconvert`, без ffmpeg и torch. Модели ggml качаются в
+  `~/Library/Application Support/utils-launcher/models`; `distil-*`
+  в whisper.cpp нет, поэтому в списке моделей macOS этой строки нет.
+- Для `video_to_srt.py` в `build.conf` обязательны оба `--add-data`
+  (`_whisper_worker.py` и `_whisper_macos.py`), иначе воркер или
+  macOS-ветка не попадут в бандл.
 - В `_styles.py` нельзя задавать `background-color` в правилах `QWidget`
   и `QComboBox`: с ним Qt перестаёт рисовать подсветку текущего пункта
   в выпадающих списках. Фон окна и поля берутся из палитры

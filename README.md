@@ -15,7 +15,7 @@
 | `unicode_escape.py` | Декодирование `\uXXXX`-последовательностей. |
 | `pdf_image_extractor.py` | Извлечение изображений из PDF. |
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие и подгонка под A4. |
-| `video_to_srt.py` | Распознавание речи Whisper: видео → `.srt`. |
+| `video_to_srt.py` | Распознавание речи: видео → `.srt` (Linux — whisper, macOS — whisper.cpp). |
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве. |
 | `download_counter.py` | Скачивание файлов по ссылке со счётчиком. |
 | `links_downloader.py` | Скачивание файлов по списку ссылок. |
@@ -33,10 +33,21 @@ python -m pip install -r requirements.txt
 ```
 
 В `requirements.txt` входят только зависимости GUI (PySide6, PyMuPDF,
-Pillow, pystray). Whisper (`numpy`, `torch`, `openai-whisper`) ставится
-в отдельное окружение, путь к его python задаётся переменной
+Pillow, pystray). На Linux Whisper (`numpy`, `torch`, `openai-whisper`)
+ставится в отдельное окружение, путь к его python задаётся переменной
 `WHISPER_PYTHON`. Без переменной ищутся `~/Projects/whisper/venv/bin/python`
 и `/mnt/Projects/whisper/venv/bin/python`.
+
+На macOS Python-окружение с torch не нужно: субтитры считает нативный
+`whisper.cpp` на Metal. Установите его через Homebrew:
+
+```bash
+brew install whisper-cpp
+```
+
+Модели ggml скачиваются автоматически при первом запуске в
+`~/Library/Application Support/utils-launcher/models`. Путь к бинарнику
+можно задать переменной `WHISPER_CPP`, к файлу модели — `WHISPER_MODEL`.
 
 ## Запуск
 
@@ -81,16 +92,17 @@ PyInstaller задаются в `build.conf`.
   `~/.config/utils-launcher/theme.json`.
 - Долгие операции выполняются в фоне, ошибки показываются диалогом.
 - PDF-утилиты поддерживают drag-and-drop и открытие папки с результатом.
-- Общие модули начинаются с `_` (`_styles.py`, `_whisper_worker.py`)
-  и не считаются отдельными утилитами при сборке.
+- Общие модули начинаются с `_` (`_styles.py`, `_whisper_worker.py`,
+  `_whisper_macos.py`) и не считаются отдельными утилитами при сборке.
 
 ## Внешние программы
 
 Ставятся отдельно и в `requirements.txt` не входят:
 
-- `ffmpeg` — работа с видео и аудио;
+- `ffmpeg` — работа с видео и аудио на Linux;
 - Ghostscript (`gs`) и ImageMagick (`convert`/`magick`) — PDF и изображения;
 - `adb` из Android platform-tools — `adb_commands.py`;
-- окружение с `openai-whisper` и `torch` — `video_to_srt.py`.
+- окружение с `openai-whisper` и `torch` — `video_to_srt.py` на Linux;
+- `whisper.cpp` (`brew install whisper-cpp`) — `video_to_srt.py` на macOS.
 
 Соглашения по разработке и устройству проекта описаны в `AGENTS.md`.
