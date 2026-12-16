@@ -77,6 +77,8 @@ MODEL_SPECS = {
     "large": (1540.0, 32, 1280),
     # large-v3-turbo: 32 слоя энкодера, но всего 4 слоя декодера.
     "turbo": (809.0, 4, 1280),
+    # distil-large-v3: энкодер от large-v3, декодер из двух слоёв.
+    "distil-large-v3": (756.0, 2, 1280),
 }
 
 # Память сверх весов модели: кэш attention, logits по всему словарю и
@@ -484,6 +486,11 @@ def engine_model_name(model: str, engine: str) -> str:
     return model
 
 
+def engine_supports_model(model: str, engine: str) -> bool:
+    """Модель есть только у faster-whisper (distil-* нет в openai-whisper)."""
+    return not (engine != "faster" and model.startswith("distil"))
+
+
 def faster_cache_dir(model: str) -> Path | None:
     """Папка модели faster-whisper в кэше Hugging Face (None, если неизвестно)."""
     try:
@@ -530,6 +537,17 @@ def probe_device(models: list[str], engine: str = "auto") -> dict:
             pass
     info["models"] = {}
     for name in models:
+        if not engine_supports_model(name, resolved):
+            info["models"][name] = {
+                "gpu": False,
+                "vram": None,
+                "ram": None,
+                "note": (
+                    "Модель доступна только в faster-whisper — выберите "
+                    "этот движок или другую модель."
+                ),
+            }
+            continue
         memory = model_memory(name, resolved)
         on_gpu = choose_device(name, info)[0] == "cuda"
         info["models"][name] = {
@@ -796,6 +814,11 @@ def get_model(args):
         raise RuntimeError(
             engine_note
             or "faster-whisper не установлен в окружении whisper"
+        )
+    if not engine_supports_model(args.model, engine):
+        raise RuntimeError(
+            f"модель «{args.model}» доступна только в faster-whisper — "
+            "выберите движок faster-whisper или другую модель"
         )
 
     model_name = engine_model_name(args.model, engine)

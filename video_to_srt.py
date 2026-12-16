@@ -114,8 +114,11 @@ MODELS = [
     ("tiny — самый быстрый", "tiny"),
     ("base — быстрый", "base"),
     ("small — баланс (рекомендуется)", "small"),
+    ("small.en — английский, чуть точнее small", "small.en"),
     ("medium — точнее, медленнее", "medium"),
+    ("medium.en — английский, точнее medium", "medium.en"),
     ("large-v3-turbo — почти large-v3, но быстрее", "turbo"),
+    ("distil-large-v3 — английский, быстрый (faster-whisper)", "distil-large-v3"),
     ("large-v3 — максимальная точность", "large-v3"),
 ]
 
@@ -284,7 +287,9 @@ class MainWindow(QWidget):
         self.model_combo = QComboBox()
         for title, value in MODELS:
             self.model_combo.addItem(title, value)
-        self.model_combo.setCurrentIndex(2)  # small
+        # Основной язык — английский: turbo даёт качество почти large-v3,
+        # оставаясь быстрым на видеокарте.
+        self.model_combo.setCurrentIndex(self.model_combo.findData("turbo"))
         self.model_combo.currentIndexChanged.connect(self._update_device_hint)
         settings.addWidget(self.model_combo, 1)
 
@@ -293,6 +298,7 @@ class MainWindow(QWidget):
         self.lang_combo = QComboBox()
         for title, value in LANGUAGES:
             self.lang_combo.addItem(title, value)
+        self.lang_combo.setCurrentIndex(self.lang_combo.findData("en"))
         settings.addWidget(self.lang_combo, 1)
         layout.addLayout(settings)
 

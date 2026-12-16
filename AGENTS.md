@@ -137,7 +137,10 @@ video_to_srt = --add-data "_whisper_worker.py:."
   только на RTX/Ampere+ — на GTX 1650 он даёт испорченный текст.
   faster-whisper считает в int8, поэтому на той же карте помещаются
   medium и large-v3; `int8_float16` включается только на RTX/Ampere+,
-  на GTX 16xx он тоже даёт мусор. CTranslate2 ищет cuBLAS/cuDNN по
+  на GTX 16xx он тоже даёт мусор. По умолчанию выбран английский язык
+  и модель `turbo`; `distil-large-v3` есть только у faster-whisper
+  (`distil-*` в openai-whisper нет — воркер сообщает об этом понятной
+  ошибкой). CTranslate2 ищет cuBLAS/cuDNN по
   имени, поэтому воркер предварительно подгружает их из пакетов torch
   (`preload_cuda_libs`); без этого запуск на видеокарте падает.
   Модели openai-whisper качаются в `~/.cache/whisper`, модели
