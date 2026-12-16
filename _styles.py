@@ -120,7 +120,9 @@ LIGHT_COLORS = {
 _QSS = string.Template(
     """
 QWidget {
-    background-color: $window;
+    /* Фон окна берётся из палитры (QPalette.Window). В QSS его задавать
+       нельзя: background-color у QWidget перекрывает подсветку текущего
+       пункта в выпадающих списках QComboBox. */
     color: $window_text;
     font-size: 13px;
 }
@@ -275,11 +277,17 @@ QPushButton:disabled {
     border-color: $disabled_border;
 }
 QComboBox {
-    background-color: $field;
+    /* Фон не задаём в QSS: с background-color Qt перестаёт рисовать
+       подсветку текущего пункта в выпадающем списке. Цвет поля приходит
+       из палитры (QPalette.Base). */
     border: 1px solid $border;
     border-radius: 6px;
-    padding: 6px 9px;
+    padding: 6px 28px 6px 9px;
+    min-height: 22px;
     color: $text;
+}
+QComboBox:hover {
+    border-color: $button_hover_border;
 }
 QComboBox:focus {
     border-color: $accent;
@@ -289,12 +297,44 @@ QComboBox:disabled {
     color: $disabled_text;
     border-color: $disabled_border;
 }
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: center right;
+    width: 26px;
+    border: none;
+}
+QComboBox::down-arrow {
+    image: url("$combo_down");
+    width: 11px;
+    height: 7px;
+}
+QComboBox::down-arrow:disabled {
+    image: url("$combo_down_off");
+    width: 11px;
+    height: 7px;
+}
 QComboBox QAbstractItemView {
     background-color: $panel;
     color: $text;
     border: 1px solid $border;
-    selection-background-color: $selection;
+    border-radius: 6px;
+    padding: 4px;
     outline: none;
+    selection-background-color: $selection;
+    selection-color: $selected_text;
+}
+QComboBox QAbstractItemView::item {
+    background-color: $panel;
+    min-height: 24px;
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+QComboBox QAbstractItemView::item:hover {
+    background-color: $item_hover;
+}
+QComboBox QAbstractItemView::item:selected {
+    background-color: $selection;
+    color: $selected_text;
 }
 QCheckBox {
     background: transparent;
@@ -368,8 +408,8 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 """
 )
 
-DARK_STYLE = _QSS.substitute(DARK_COLORS)
-LIGHT_STYLE = _QSS.substitute(LIGHT_COLORS)
+# Строки стиля собираются в style_for(): к цветам добавляются пути
+# к PNG-стрелкам (они зависят от темы и лежат в кэше).
 
 # ---------- Стрелки QSpinBox ----------
 # Если поле оформлено через QSS, Qt перестаёт рисовать стрелки кнопок сам,
@@ -481,6 +521,35 @@ def _spin_style(theme: str) -> str:
             paths[f"{name}{state}"] = path.as_posix()
 
     return _SPIN_QSS.substitute({**colors, **paths})
+
+
+# ---------- Стрелка QComboBox ----------
+# Причина та же, что и у QSpinBox: с кастомным QSS Qt не рисует стрелку
+# сам, поэтому она тоже сохраняется в PNG под текущую тему.
+_COMBO_ARROW_VERSION = 1
+
+
+def _combo_arrows(theme: str) -> dict[str, str]:
+    """Пути к PNG-стрелкам QComboBox; пустые строки при сбое."""
+    colors = LIGHT_COLORS if theme == THEME_LIGHT else DARK_COLORS
+    paths = {"combo_down": "", "combo_down_off": ""}
+    directory = _cache_dir()
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return paths
+
+    for key, suffix in (("text", ""), ("disabled_text", "_off")):
+        color = colors[key]
+        path = directory / (
+            f"combo_v{_COMBO_ARROW_VERSION}{suffix}_{theme}_"
+            f"{color.lstrip('#')}.png"
+        )
+        if not path.is_file() and not _draw_spin_arrow(path, color, up=False):
+            return paths
+        paths[f"combo_down{suffix}"] = path.as_posix()
+    return paths
+
 
 # ---------- Стили кнопок ----------
 
@@ -669,7 +738,9 @@ def theme_colors() -> dict:
 
 
 def style_for(theme: str) -> str:
-    return LIGHT_STYLE if theme == THEME_LIGHT else DARK_STYLE
+    """Полный QSS темы: цвета палитры плюс PNG-стрелки для полей."""
+    colors = LIGHT_COLORS if theme == THEME_LIGHT else DARK_COLORS
+    return _QSS.substitute({**colors, **_combo_arrows(theme)})
 
 
 def accent_button_style() -> str:
@@ -704,6 +775,16 @@ def _palette(colors: dict) -> QPalette:
     palette.setColor(QPalette.ColorRole.Highlight, QColor(colors["selection"]))
     palette.setColor(
         QPalette.ColorRole.HighlightedText, QColor(colors["selected_text"])
+    )
+    palette.setColor(
+        QPalette.ColorGroup.Inactive,
+        QPalette.ColorRole.Highlight,
+        QColor(colors["selection"]),
+    )
+    palette.setColor(
+        QPalette.ColorGroup.Inactive,
+        QPalette.ColorRole.HighlightedText,
+        QColor(colors["selected_text"]),
     )
     palette.setColor(
         QPalette.ColorGroup.Disabled,

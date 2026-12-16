@@ -148,6 +148,11 @@ video_to_srt = --add-data "_whisper_worker.py:."
   уже скачанные (GUI показывает это до запуска).
 - Для `video_to_srt.py` в `build.conf` обязателен
   `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
+- В `_styles.py` нельзя задавать `background-color` в правилах `QWidget`
+  и `QComboBox`: с ним Qt перестаёт рисовать подсветку текущего пункта
+  в выпадающих списках. Фон окна и поля берутся из палитры
+  (`QPalette.Window`, `QPalette.Base`), а стрелки списков рисуются
+  в PNG (`_combo_arrows`), как и у `QSpinBox`.
 - Пути к данным внутри PyInstaller-сборки ищутся через `sys._MEIPASS`
   (см. `worker_script()`), не через `__file__`.
 - Поддерживаются Linux и macOS; `--windowed` в PyInstaller означает
