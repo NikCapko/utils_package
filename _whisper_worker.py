@@ -17,6 +17,12 @@
      с защитой от испорченных результатов fp16 и от галлюцинаций;
   6. прогресс, оценка оставшегося времени и сообщения уходят в GUI.
 
+Движок распознавания задаётся аргументом --engine:
+  * faster — faster-whisper (CTranslate2) с int8: заметно меньше
+    видеопамяти, поэтому на слабых картах помещаются модели крупнее;
+  * whisper — openai-whisper на torch (fp32, fp16 только на RTX/Ampere+);
+  * auto (по умолчанию) — faster-whisper, если он установлен в окружении.
+
 Протокол общения с GUI: строки JSON в stdout с префиксом MARK.
 Служебный вывод ffmpeg/whisper уходит в stderr.
 Запуск с --probe печатает сведения об устройстве и о том, какие
@@ -26,6 +32,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import gc
 import json
 import math
@@ -68,6 +75,8 @@ MODEL_SPECS = {
     "small": (241.7, 12, 768),
     "medium": (764.6, 24, 1024),
     "large": (1540.0, 32, 1280),
+    # large-v3-turbo: 32 слоя энкодера, но всего 4 слоя декодера.
+    "turbo": (809.0, 4, 1280),
 }
 
 # Память сверх весов модели: кэш attention, logits по всему словарю и
@@ -78,7 +87,35 @@ RAM_WORK_GIB = 0.5
 VRAM_LOAD_FACTOR = 1.55  # при загрузке веса временно лежат в fp16 и в fp32
 VRAM_MARGIN = 1.1  # запас на фрагментацию памяти видеокарты
 
-_model_state: dict = {"model": None, "device": "cpu", "fp16": False}
+# faster-whisper хранит веса в int8: один байт на параметр плюс рабочая
+# память. Коэффициенты сверены с замером на GTX 1650: large-v3 занимает
+# около 2 ГБ видеопамяти, large-v3-turbo — около 0,6 ГБ.
+FASTER_LOAD_FACTOR = 1.15
+FASTER_WORK_GIB = 0.35
+
+# Библиотеки CUDA из пакетов torch: CTranslate2 ищет их по имени и без
+# этого не может запуститься на видеокарте.
+FASTER_CUDA_LIBS = {
+    "cublas": ("libcublasLt.so.12", "libcublas.so.12"),
+    "cudnn": (
+        "libcudnn_ops.so.9",
+        "libcudnn_adv.so.9",
+        "libcudnn_cnn.so.9",
+        "libcudnn_graph.so.9",
+        "libcudnn_engines_precompiled.so.9",
+        "libcudnn_engines_runtime_compiled.so.9",
+        "libcudnn_heuristic.so.9",
+        "libcudnn.so.9",
+    ),
+}
+
+_model_state: dict = {
+    "model": None,
+    "device": "cpu",
+    "fp16": False,
+    "engine": "whisper",
+    "compute": "",
+}
 
 
 def send(**payload):
@@ -369,35 +406,105 @@ def _is_oom(exc: Exception) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+def _is_missing_cuda_lib(exc: Exception) -> bool:
+    """CTranslate2 не нашёл cuBLAS/cuDNN — можно считать на процессоре."""
+    text = str(exc).lower()
+    return ("libcublas" in text or "libcudnn" in text) and (
+        "not found" in text or "cannot be loaded" in text
+    )
+
+
 def model_spec(model: str):
     """Параметры модели: (миллионов параметров, слоёв, ширина) или None."""
     name = model.removesuffix(".en")
     if name in ("large", "large-v1", "large-v2", "large-v3"):
         name = "large"
+    if name == "large-v3-turbo":
+        name = "turbo"
     return MODEL_SPECS.get(name)
 
 
-def model_memory(model: str) -> tuple[float, float] | None:
+def model_memory(model: str, engine: str = "whisper") -> tuple[float, float] | None:
     """Оценка потребления модели в ГБ: (видеопамять, ОЗУ на процессоре).
 
-    Веса модели всегда лежат в fp32. Сверх них декодер держит кэш
-    attention (растёт с числом слоёв и шириной) и logits по всему словарю.
+    В openai-whisper веса модели всегда лежат в fp32. Сверх них декодер
+    держит кэш attention (растёт с числом слоёв и шириной) и logits по
+    всему словарю. В faster-whisper веса лежат в int8, поэтому та же
+    модель занимает примерно вчетверо меньше памяти.
     """
     spec = model_spec(model)
     if spec is None:
         return None
     params, layers, width = spec
-    weights = params * 1e6 * 4 / 2**30
     kv_cache = layers * 2 * (1500 + 448) * width * 4 / 2**30
+    if engine == "faster":
+        weights = params * 1e6 / 2**30
+        run = weights + kv_cache / 2 + FASTER_WORK_GIB
+        return round(weights * FASTER_LOAD_FACTOR + FASTER_WORK_GIB, 1), round(
+            run + RAM_WORK_GIB, 1
+        )
+    weights = params * 1e6 * 4 / 2**30
     run = weights + kv_cache + VRAM_WORK_GIB
     vram = max(weights * VRAM_LOAD_FACTOR, run * VRAM_MARGIN)
     return round(vram, 1), round(run + RAM_WORK_GIB, 1)
 
 
-def probe_device(models: list[str]) -> dict:
-    """Сведения об устройстве и о том, какие модели поместятся на видеокарту."""
+def engine_available(engine: str) -> bool:
+    """Есть ли движок в окружении whisper."""
+    if engine == "faster":
+        try:
+            import faster_whisper  # noqa: F401 — проверка установки
+        except Exception:  # noqa: BLE001 — не установлен или сломан
+            return False
+        return True
+    return True
+
+
+def resolve_engine(requested: str) -> tuple[str, str]:
+    """Какой движок будет использован: (движок, пояснение для лога)."""
+    if requested == "whisper":
+        return "whisper", ""
+    if requested == "faster":
+        if engine_available("faster"):
+            return "faster", ""
+        return (
+            "faster",
+            "faster-whisper не установлен в окружении whisper — "
+            "установите его командой pip install faster-whisper",
+        )
+    if engine_available("faster"):
+        return "faster", ""
+    return "whisper", ""
+
+
+def engine_model_name(model: str, engine: str) -> str:
+    """Имя модели в терминах выбранного движка."""
+    if engine == "faster" and model == "turbo":
+        return "large-v3-turbo"
+    return model
+
+
+def faster_cache_dir(model: str) -> Path | None:
+    """Папка модели faster-whisper в кэше Hugging Face (None, если неизвестно)."""
+    try:
+        from faster_whisper.utils import _MODELS
+    except Exception:  # noqa: BLE001 — движок не установлен
+        return None
+    repo = _MODELS.get(model)
+    if not repo:
+        return None
+    hub = os.environ.get("HF_HUB_CACHE")
+    root = Path(hub) if hub else Path(
+        os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")
+    ) / "hub"
+    return root / ("models--" + repo.replace("/", "--"))
+
+
+def probe_device(models: list[str], engine: str = "auto") -> dict:
+    """Сведения об устройстве, о движке и о том, какие модели поместятся на GPU."""
     import torch
 
+    resolved, engine_note = resolve_engine(engine)
     info: dict = {
         "device": "cpu",
         "fp16": False,
@@ -406,6 +513,8 @@ def probe_device(models: list[str]) -> dict:
         "vram_free": None,
         "cpu_threads": torch.get_num_threads(),
         "reason": "",
+        "engine": resolved,
+        "engine_note": engine_note,
     }
     if not torch.cuda.is_available():
         info["reason"] = "видеокарта с CUDA не найдена"
@@ -421,7 +530,7 @@ def probe_device(models: list[str]) -> dict:
             pass
     info["models"] = {}
     for name in models:
-        memory = model_memory(name)
+        memory = model_memory(name, resolved)
         on_gpu = choose_device(name, info)[0] == "cuda"
         info["models"][name] = {
             "gpu": on_gpu,
@@ -431,7 +540,7 @@ def probe_device(models: list[str]) -> dict:
         notes = []
         if info["device"] == "cuda" and not on_gpu:
             notes.append(model_note(name, memory))
-        if not model_cached(name):
+        if not model_cached(engine_model_name(name, resolved), resolved):
             notes.append(
                 f"Модель «{name}» ещё не скачана — при первом запуске нужен "
                 "доступ к сети."
@@ -448,13 +557,16 @@ def model_cache_dir() -> Path:
     return Path(os.environ.get("XDG_CACHE_HOME", default)) / "whisper"
 
 
-def model_cached(name: str) -> bool:
+def model_cached(name: str, engine: str = "whisper") -> bool:
     """Модель уже скачана или это локальный файл."""
     try:
         if Path(name).expanduser().is_file():
             return True
     except OSError:
         pass
+    if engine == "faster":
+        folder = faster_cache_dir(name)
+        return bool(folder and folder.is_dir())
     return (model_cache_dir() / f"{name}.pt").is_file()
 
 
@@ -482,6 +594,20 @@ def ensure_model_available(name: str):
         ) from exc
 
 
+def load_model(name: str, device: str):
+    """Загружает модель openai-whisper, объясняя сбой скачивания."""
+    import whisper
+
+    ensure_model_available(name)
+    try:
+        return whisper.load_model(name, device=device, in_memory=True)
+    except URLError as exc:
+        raise RuntimeError(
+            f"модель «{name}» отсутствует в кэше, а скачать её не удалось: "
+            "нет доступа к сети"
+        ) from exc
+
+
 def model_note(model: str, memory) -> str:
     """Предупреждение для GUI о модели, которая не поместится на видеокарту."""
     text = (
@@ -497,7 +623,7 @@ def choose_device(model: str, info: dict) -> tuple[str, str]:
     """Куда загружать модель: (устройство, причина, если не видеокарта)."""
     if info["device"] != "cuda":
         return "cpu", info["reason"]
-    memory = model_memory(model)
+    memory = model_memory(model, info.get("engine", "whisper"))
     free = info["vram_free"]
     if memory is not None and free is not None and memory[0] > free:
         return (
@@ -524,57 +650,134 @@ def device_name(info: dict) -> str:
 
 
 def summarize_device(info: dict) -> str:
-    """Сведения об устройстве одной строкой (для GUI)."""
-    text = f"Устройство: {device_name(info)}"
+    """Сведения об устройстве и движке одной строкой (для GUI)."""
+    engine = info.get("engine", "whisper")
+    engine_text = (
+        "faster-whisper (int8)"
+        if engine == "faster"
+        else "openai-whisper (torch)"
+    )
+    text = f"Движок: {engine_text}. Устройство: {device_name(info)}"
     if info["device"] != "cuda":
-        return f"{text} — {info['reason']}"
-    fits = [name for name, entry in info["models"].items() if entry["gpu"]]
-    if fits:
-        return f"{text}; на ней поместятся: {', '.join(fits)}"
-    return f"{text}; ни одна из моделей в неё не помещается"
+        text = f"{text} — {info['reason']}"
+    else:
+        fits = [name for name, entry in info["models"].items() if entry["gpu"]]
+        if fits:
+            text = f"{text}; на ней поместятся: {', '.join(fits)}"
+        else:
+            text = f"{text}; ни одна из моделей в неё не помещается"
+    note = info.get("engine_note", "")
+    return f"{text}. ⚠ {note}" if note else text
 
 
-def describe_device(info: dict, device: str, reason: str, fp16: bool) -> str:
+def describe_device(
+    info: dict,
+    device: str,
+    reason: str,
+    fp16: bool,
+    compute: str = "",
+) -> str:
     """Строка лога о том, где и как будет считаться модель."""
     if device == "cpu":
         text = f"Устройство: {device_name(info)}"
         return f"{text} — {reason}" if reason else text
+    if compute:
+        return f"Устройство: {device_name(info)}, режим {compute}"
     text = f"Устройство: {device_name(info)}, режим {'fp16' if fp16 else 'fp32'}"
     if not info["fp16"]:
         text += " (fp16 на этой карте не используется)"
     return text
 
 
-def load_model(name: str, device: str):
-    """Загружает модель, объясняя понятным текстом сбой скачивания."""
-    import whisper
+_cuda_libs_loaded = False
 
-    ensure_model_available(name)
+
+def preload_cuda_libs():
+    """Подгружает cuBLAS/cuDNN из пакетов torch, чтобы их нашёл CTranslate2.
+
+    CTranslate2 ищет библиотеки по имени, а pip-пакеты nvidia-* кладут их
+    в отдельную папку, которой нет в пути загрузчика. Предварительная
+    загрузка с RTLD_GLOBAL регистрирует нужные имена, и дальше запуск
+    на видеокарте проходит без правки LD_LIBRARY_PATH.
+    """
+    global _cuda_libs_loaded
+    if _cuda_libs_loaded:
+        return
+    _cuda_libs_loaded = True
     try:
-        return whisper.load_model(name, device=device, in_memory=True)
-    except URLError as exc:
+        import torch
+
+        root = Path(torch.__file__).resolve().parent.parent / "nvidia"
+    except Exception:  # noqa: BLE001 — нет torch: останется запуск на процессоре
+        return
+    for package, names in FASTER_CUDA_LIBS.items():
+        for name in names:
+            lib = root / package / "lib" / name
+            if not lib.is_file():
+                continue
+            try:
+                ctypes.CDLL(str(lib), mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                pass
+
+
+def faster_compute_type(device: str) -> str:
+    """Точность faster-whisper: int8, а int8_float16 — только на RTX/Ampere+."""
+    if device == "cuda":
+        import torch
+
+        if cuda_fp16_ok(torch):
+            return "int8_float16"
+    return "int8"
+
+
+def load_faster_model(name: str, device: str):
+    """Загружает модель faster-whisper, объясняя сбой понятным текстом."""
+    import faster_whisper
+
+    compute = faster_compute_type(device)
+    if device == "cuda":
+        preload_cuda_libs()
+    try:
+        model = faster_whisper.WhisperModel(
+            name, device=device, compute_type=compute
+        )
+    except Exception as exc:  # noqa: BLE001 — текст ошибки показываем в GUI
         raise RuntimeError(
-            f"модель «{name}» отсутствует в кэше, а скачать её не удалось: "
-            "нет доступа к сети"
+            f"не удалось загрузить модель faster-whisper «{name}»: {exc}. "
+            "Модель скачивается в ~/.cache/huggingface — проверьте доступ "
+            "к сети"
         ) from exc
+    return model, compute
 
 
-def load_on_cpu(model_name: str):
+def load_on_cpu(model_name: str, engine: str = "whisper"):
     """Загружает модель на процессор, освободив прежнюю."""
     import torch
 
     _model_state["model"] = None
     gc.collect()
     torch.cuda.empty_cache()
-    model = load_model(model_name, "cpu")
-    _model_state.update(model=model, device="cpu", fp16=False)
-    return model
+    if engine == "faster":
+        model, compute = load_faster_model(model_name, "cpu")
+    else:
+        model, compute = load_model(model_name, "cpu"), ""
+    _model_state.update(
+        model=model,
+        device="cpu",
+        fp16=False,
+        engine=engine,
+        compute=compute,
+    )
+    return model, compute
 
 
 def use_cpu(args) -> tuple[object, bool]:
     """Заменяет модель на такую же, но на процессоре."""
-    model = load_on_cpu(args.model)
-    log("Модель перезагружена: CPU, fp32")
+    engine = _model_state.get("engine") or resolve_engine(args.engine)[0]
+    name = engine_model_name(args.model, engine)
+    model, compute = load_on_cpu(name, engine)
+    log(f"Модель перезагружена: CPU, {compute or 'fp32'}")
     return model, False
 
 
@@ -588,31 +791,58 @@ def get_model(args):
     if _model_state["model"] is not None:
         return _model_state["model"], _model_state["fp16"]
 
-    log(f"Загрузка модели Whisper «{args.model}»…")
+    engine, engine_note = resolve_engine(args.engine)
+    if engine == "faster" and not engine_available("faster"):
+        raise RuntimeError(
+            engine_note
+            or "faster-whisper не установлен в окружении whisper"
+        )
+
+    model_name = engine_model_name(args.model, engine)
+    kind = "faster-whisper" if engine == "faster" else "openai-whisper"
+    log(f"Загрузка модели «{model_name}» ({kind})…")
     send(type="stage", stage="model", text="Загрузка модели…")
 
-    info = probe_device([args.model])
+    info = probe_device([args.model], engine)
     device, reason = choose_device(args.model, info)
-    fp16 = device == "cuda" and info["fp16"]
-    log(describe_device(info, device, reason, fp16))
+    fp16 = engine == "whisper" and device == "cuda" and info["fp16"]
+    compute = faster_compute_type(device) if engine == "faster" else ""
+    log(describe_device(info, device, reason, fp16, compute))
 
     if device == "cuda":
         try:
-            model = load_model(args.model, "cuda")
+            if engine == "faster":
+                model, compute = load_faster_model(model_name, "cuda")
+            else:
+                model, compute = load_model(model_name, "cuda"), ""
         except RuntimeError as exc:
-            if not _is_oom(exc):
+            if engine == "faster" and _is_missing_cuda_lib(exc):
+                log(
+                    "Библиотеки CUDA для CTranslate2 не загрузились — "
+                    "считаю на процессоре",
+                    level="warn",
+                )
+            elif not _is_oom(exc):
                 raise
-            log(
-                "Не хватило видеопамяти при загрузке — переключаюсь на процессор",
-                level="warn",
-            )
+            else:
+                log(
+                    "Не хватило видеопамяти при загрузке — переключаюсь "
+                    "на процессор",
+                    level="warn",
+                )
         else:
-            _model_state.update(model=model, device="cuda", fp16=fp16)
-            log(f"Модель загружена: GPU, {'fp16' if fp16 else 'fp32'}")
+            _model_state.update(
+                model=model,
+                device="cuda",
+                fp16=fp16,
+                engine=engine,
+                compute=compute,
+            )
+            log(f"Модель загружена: GPU, {compute or ('fp16' if fp16 else 'fp32')}")
             return model, fp16
 
-    model = load_on_cpu(args.model)
-    log("Модель загружена: CPU, fp32")
+    model, compute = load_on_cpu(model_name, engine)
+    log(f"Модель загружена: CPU, {compute or 'fp32'}")
     return model, False
 
 
@@ -780,6 +1010,226 @@ def transcribe_chunk(model, chunk: Path, language: str | None, fp16: bool):
     return result
 
 
+def read_samples(path: Path) -> np.ndarray:
+    """PCM 16 кГц моно из WAV в float32 [-1, 1] для faster-whisper."""
+    with wave.open(str(path), "rb") as wav:
+        data = wav.readframes(wav.getnframes())
+    return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
+
+
+def _faster_segment(seg) -> dict:
+    """Реплика faster-whisper в виде словаря, как у openai-whisper."""
+    return {
+        "start": seg.start,
+        "end": seg.end,
+        "text": seg.text,
+        "avg_logprob": seg.avg_logprob,
+        "no_speech_prob": seg.no_speech_prob,
+        "compression_ratio": seg.compression_ratio,
+    }
+
+
+def audio_seconds(path: Path) -> float | None:
+    """Длительность WAV по заголовку."""
+    try:
+        with wave.open(str(path), "rb") as wav:
+            rate = wav.getframerate()
+            return wav.getnframes() / rate if rate else None
+    except (OSError, wave.Error):
+        return None
+
+
+def _faster_run(model, audio_path: Path, language, temperature):
+    """Запускает распознавание всего файла: (генератор реплик, сведения)."""
+    return model.transcribe(
+        read_samples(audio_path),
+        language=language,
+        task="transcribe",
+        beam_size=5,
+        condition_on_previous_text=False,
+        temperature=temperature,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+    )
+
+
+def _collect_segments(segments, total, report):
+    """Собирает реплики, показывая прогресс по их времени."""
+    collected = []
+    last_share = -1.0
+    for seg in segments:
+        collected.append(_faster_segment(seg))
+        share = min(seg.end / total, 0.999) if total else 0.0
+        if share - last_share < 0.02:
+            continue
+        last_share = share
+        report(PREP_SHARE + (1 - PREP_SHARE) * share)
+        text = f"Распознавание: {format_time(seg.end)} из {format_time(total)}"
+        send(type="stage", stage="transcribe", text=text)
+    return collected
+
+
+def transcribe_file(audio_path: Path, args, language, duration, report):
+    """Распознаёт весь файл через faster-whisper. Возвращает (реплики, язык)."""
+    total = audio_seconds(audio_path) or duration or 0.0
+    model, _fp16 = get_model(args)
+    try:
+        return _transcribe_pass(
+            model, audio_path, language, total, duration, report
+        )
+    except RuntimeError as exc:
+        if _model_state["device"] != "cuda" or not _is_oom(exc):
+            raise
+    # Перезагружаем модель вне обработчика исключения: пока жив traceback,
+    # он держит старую модель и не даёт освободить видеопамять.
+    log(
+        "Не хватило видеопамяти при распознавании — переключаюсь на процессор",
+        level="warn",
+    )
+    model = None
+    model, _fp16 = use_cpu(args)
+    return _transcribe_pass(model, audio_path, language, total, duration, report)
+
+
+def _transcribe_pass(model, audio_path, language, total, duration, report):
+    """Один проход по файлу с повтором при почти пустом результате."""
+    send(type="stage", stage="transcribe", text="Распознавание речи…")
+
+    segments, info = _faster_run(model, audio_path, language, 0.0)
+    if language is None and info.language:
+        language = info.language
+        send(
+            type="language",
+            code=info.language,
+            text=f"Определён язык: {info.language}",
+        )
+        log(f"Определён язык: {info.language}")
+
+    collected = _collect_segments(segments, total, report)
+    if _result_is_poor({"segments": collected}):
+        log(
+            "Пригодных реплик почти нет — повтор со штатным fallback",
+            level="warn",
+        )
+        segments, _info = _faster_run(
+            model,
+            audio_path,
+            language,
+            [0.0, 0.2, 0.4, 0.6, 0.8, 1.0],
+        )
+        collected = _collect_segments(segments, total, report)
+
+    subtitles = []
+    for seg in collected:
+        if not segment_is_useful(seg):
+            continue
+        text = " ".join(seg.get("text", "").split())
+        start = seg["start"]
+        end = seg["end"]
+        if duration:
+            start = min(start, duration)
+            end = min(end, duration)
+        if end - start < 0.05:
+            continue
+        subtitles.append((start, end, text))
+    return subtitles, language
+
+
+def transcribe_chunks(audio_path: Path, tmp_dir: Path, args, language, duration, report):
+    """Режет аудио по паузам и распознаёт каждый кусок через openai-whisper."""
+    total, intervals = analyze_silence(audio_path, report)
+    total = total or duration or 0.0
+    cuts = choose_cuts(total, intervals, args.chunk_seconds)
+    if cuts:
+        log(f"Нарезка по тишине: {len(cuts) + 1} фрагм.")
+    else:
+        log("Пауз не найдено — нарезка через равные интервалы")
+
+    chunks = slice_audio(audio_path, tmp_dir, cuts, total, report)
+    audio_path.unlink(missing_ok=True)
+    if not chunks:
+        raise RuntimeError("не удалось нарезать аудио")
+
+    silent = {i for i, (path, _, _) in enumerate(chunks) if is_silent(path)}
+    if silent:
+        log(f"Тишина: пропущено фрагментов — {len(silent)}")
+
+    subtitles = []
+    total_chunks = len(chunks)
+    send(
+        type="stage",
+        stage="transcribe",
+        text=f"Распознавание речи: {total_chunks} фрагм.",
+    )
+
+    spent = 0.0  # время распознавания уже обработанных кусков
+    done = 0
+    for i, (chunk, start, _finish) in enumerate(chunks):
+        if i in silent:
+            report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
+            chunk.unlink(missing_ok=True)
+            continue
+
+        model, fp16 = get_model(args)
+        begun = time.monotonic()
+        try:
+            result = transcribe_chunk(model, chunk, language, fp16)
+            out_of_memory = False
+        except RuntimeError as exc:
+            if _model_state["device"] != "cuda" or not _is_oom(exc):
+                raise
+            out_of_memory = True
+        if out_of_memory:
+            # Перезагружаем модель вне обработчика исключения: пока жив
+            # traceback, он держит старую модель и не даёт освободить память.
+            log(
+                "Не хватило видеопамяти при распознавании — "
+                "переключаюсь на процессор",
+                level="warn",
+            )
+            model = None
+            model, fp16 = use_cpu(args)
+            result = transcribe_chunk(model, chunk, language, fp16)
+        spent += time.monotonic() - begun
+        done += 1
+
+        if language is None:
+            detected = result.get("language")
+            if detected and result.get("segments"):
+                language = detected
+                send(
+                    type="language",
+                    code=detected,
+                    text=f"Определён язык: {detected}",
+                )
+                log(f"Определён язык: {detected}")
+
+        for seg in result.get("segments", []):
+            if not segment_is_useful(seg):
+                continue
+            text = " ".join(seg.get("text", "").split())
+            abs_start = start + seg["start"]
+            abs_end = start + seg["end"]
+            if duration:
+                abs_start = min(abs_start, duration)
+                abs_end = min(abs_end, duration)
+            if abs_end - abs_start < 0.05:
+                continue
+            subtitles.append((abs_start, abs_end, text))
+
+        chunk.unlink(missing_ok=True)
+        report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
+        text = f"Распознавание: {i + 1} из {total_chunks}"
+        left = sum(
+            1 for number in range(i + 1, total_chunks) if number not in silent
+        )
+        if left:
+            text += f" · осталось {format_eta(left * spent / done)}"
+        send(type="stage", stage="transcribe", text=text)
+
+    return subtitles, language
+
+
 
 def process_video(video: Path, args, index: int, count: int) -> dict:
     """Полный цикл для одного видео. Возвращает сводку для GUI."""
@@ -798,96 +1248,17 @@ def process_video(video: Path, args, index: int, count: int) -> dict:
         audio_path = tmp_dir / "audio.wav"
         extract_audio(video, audio_path, duration, report)
 
-        total, intervals = analyze_silence(audio_path, report)
-        total = total or duration or 0.0
-        cuts = choose_cuts(total, intervals, args.chunk_seconds)
-        if cuts:
-            log(f"Нарезка по тишине: {len(cuts) + 1} фрагм.")
-        else:
-            log("Пауз не найдено — нарезка через равные интервалы")
-
-        chunks = slice_audio(audio_path, tmp_dir, cuts, total, report)
-        audio_path.unlink(missing_ok=True)
-        if not chunks:
-            raise RuntimeError("не удалось нарезать аудио")
-
-        silent = {i for i, (path, _, _) in enumerate(chunks) if is_silent(path)}
-        if silent:
-            log(f"Тишина: пропущено фрагментов — {len(silent)}")
-
+        engine = resolve_engine(args.engine)[0]
         language = None if args.language in ("auto", "") else args.language
-        subtitles = []
-        total_chunks = len(chunks)
-        send(
-            type="stage",
-            stage="transcribe",
-            text=f"Распознавание речи: {total_chunks} фрагм.",
-        )
-
-        spent = 0.0  # время распознавания уже обработанных кусков
-        done = 0
-        for i, (chunk, start, _finish) in enumerate(chunks):
-            if i in silent:
-                report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
-                chunk.unlink(missing_ok=True)
-                continue
-
-            model, fp16 = get_model(args)
-            begun = time.monotonic()
-            try:
-                result = transcribe_chunk(model, chunk, language, fp16)
-                out_of_memory = False
-            except RuntimeError as exc:
-                if _model_state["device"] != "cuda" or not _is_oom(exc):
-                    raise
-                out_of_memory = True
-            if out_of_memory:
-                # Перезагружаем модель вне обработчика исключения: пока жив
-                # traceback, он держит старую модель и не даёт освободить память.
-                log(
-                    "Не хватило видеопамяти при распознавании — "
-                    "переключаюсь на процессор",
-                    level="warn",
-                )
-                model = None
-                model, fp16 = use_cpu(args)
-                result = transcribe_chunk(model, chunk, language, fp16)
-            spent += time.monotonic() - begun
-            done += 1
-
-            if language is None:
-                detected = result.get("language")
-                if detected and result.get("segments"):
-                    language = detected
-                    send(
-                        type="language",
-                        code=detected,
-                        text=f"Определён язык: {detected}",
-                    )
-                    log(f"Определён язык: {detected}")
-
-            for seg in result.get("segments", []):
-                if not segment_is_useful(seg):
-                    continue
-                text = " ".join(seg.get("text", "").split())
-                abs_start = start + seg["start"]
-                abs_end = start + seg["end"]
-                if duration:
-                    abs_start = min(abs_start, duration)
-                    abs_end = min(abs_end, duration)
-                if abs_end - abs_start < 0.05:
-                    continue
-                subtitles.append((abs_start, abs_end, text))
-
-            chunk.unlink(missing_ok=True)
-            report(PREP_SHARE + (1 - PREP_SHARE) * (i + 1) / total_chunks)
-            text = f"Распознавание: {i + 1} из {total_chunks}"
-            left = sum(
-                1 for number in range(i + 1, total_chunks) if number not in silent
+        if engine == "faster":
+            subtitles, language = transcribe_file(
+                audio_path, args, language, duration, report
             )
-            if left:
-                text += f" · осталось {format_eta(left * spent / done)}"
-            send(type="stage", stage="transcribe", text=text)
+            audio_path.unlink(missing_ok=True)
+        else:
+            subtitles, language = transcribe_chunks(
+                audio_path, tmp_dir, args, language, duration, report
+            )
 
         subtitles = normalize_subtitles(subtitles, duration)
         if not subtitles:
@@ -923,6 +1294,12 @@ def parse_args(argv=None):
         help="модель Whisper; вместе с --probe можно указать несколько",
     )
     parser.add_argument("--language", default="auto")
+    parser.add_argument(
+        "--engine",
+        choices=("auto", "faster", "whisper"),
+        default="auto",
+        help="движок распознавания: faster-whisper, openai-whisper или авто",
+    )
     parser.add_argument("--chunk-seconds", type=int, default=DEFAULT_CHUNK_SECONDS)
     parser.add_argument("--no-lang-suffix", dest="lang_suffix", action="store_false")
     parser.add_argument(
@@ -942,9 +1319,18 @@ def main(argv=None) -> int:
 
     args = parse_args(argv)
     if args.probe:
-        print(json.dumps(probe_device(args.model or ["small"]), ensure_ascii=False))
+        print(
+            json.dumps(
+                probe_device(args.model or ["small"], args.engine),
+                ensure_ascii=False,
+            )
+        )
         return 0
     args.model = (args.model or ["small"])[0]
+
+    _resolved, engine_note = resolve_engine(args.engine)
+    if engine_note:
+        log(engine_note, level="warn")
 
     videos = [Path(v).expanduser() for v in args.video or []]
     videos = [v for v in videos if v.is_file()]

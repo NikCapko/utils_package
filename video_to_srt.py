@@ -3,8 +3,9 @@
 
 GUI над воркером `_whisper_worker.py` (окружение whisper/torch
 задаётся переменной `WHISPER_PYTHON`):
-  * ffmpeg извлекает моно-аудио 16 кГц и режет его на 30-секундные куски;
-  * Whisper распознаёт каждый кусок, прогресс виден в окне;
+  * ffmpeg извлекает моно-аудио 16 кГц;
+  * faster-whisper распознаёт весь файл с VAD, openai-whisper режет
+    аудио на куски по паузам; движок выбирается в окне;
   * рядом с видео появляется `.srt` (по умолчанию с кодом языка).
 
 Модель считается на видеокарте, если она в неё помещается, иначе на
@@ -114,7 +115,14 @@ MODELS = [
     ("base — быстрый", "base"),
     ("small — баланс (рекомендуется)", "small"),
     ("medium — точнее, медленнее", "medium"),
+    ("large-v3-turbo — почти large-v3, но быстрее", "turbo"),
     ("large-v3 — максимальная точность", "large-v3"),
+]
+
+ENGINES = [
+    ("Авто — faster-whisper, если установлен", "auto"),
+    ("faster-whisper — int8, меньше памяти", "faster"),
+    ("openai-whisper — torch, fp32", "whisper"),
 ]
 
 LANGUAGES = [
@@ -262,6 +270,15 @@ class MainWindow(QWidget):
         layout.addLayout(list_buttons)
 
         # --- настройки ---
+        engine_row = QHBoxLayout()
+        engine_row.addWidget(QLabel("Движок:"))
+        self.engine_combo = QComboBox()
+        for title, value in ENGINES:
+            self.engine_combo.addItem(title, value)
+        self.engine_combo.currentIndexChanged.connect(self._on_engine_changed)
+        engine_row.addWidget(self.engine_combo, 1)
+        layout.addLayout(engine_row)
+
         settings = QHBoxLayout()
         settings.addWidget(QLabel("Модель:"))
         self.model_combo = QComboBox()
@@ -293,7 +310,8 @@ class MainWindow(QWidget):
 
         hint = QLabel(
             "Субтитры сохраняются рядом с видео. Первый запуск выбранной "
-            f"модели может занять время (загрузка в ~/.cache/whisper).\n"
+            "модели может занять время (загрузка в ~/.cache/whisper или "
+            "~/.cache/huggingface для faster-whisper).\n"
             f"Whisper: {WHISPER_PYTHON}"
         )
         hint.setObjectName("hint")
@@ -504,6 +522,8 @@ class MainWindow(QWidget):
             str(script),
             "--model",
             self.model_combo.currentData(),
+            "--engine",
+            self.engine_combo.currentData(),
             "--language",
             self.lang_combo.currentData(),
             "--chunk-seconds",
@@ -554,17 +574,31 @@ class MainWindow(QWidget):
 
     # ---------- Устройство ----------
 
+    def _on_engine_changed(self):
+        """Сменился движок — заново узнаём устройство и оценку памяти."""
+        self.device_info = None
+        self._update_device_hint()
+        self._probe_device()
+
     def _probe_device(self):
         """Узнаёт у воркера устройство и модели, которые поместятся на видеокарту."""
         script = worker_script()
-        if (
-            self.probe_proc is not None
-            or not WHISPER_PYTHON.is_file()
-            or not script.is_file()
-        ):
+        if not WHISPER_PYTHON.is_file() or not script.is_file():
             return
 
-        args = [str(script), "--probe"]
+        probe = self.probe_proc
+        if probe is not None:
+            self.probe_proc = None
+            probe.kill()
+            probe.waitForFinished(500)
+            probe.deleteLater()
+
+        args = [
+            str(script),
+            "--probe",
+            "--engine",
+            self.engine_combo.currentData(),
+        ]
         for _, value in MODELS:
             args += ["--model", value]
 
@@ -793,6 +827,7 @@ class MainWindow(QWidget):
         self.remove_btn.setEnabled(not busy)
         self.clear_btn.setEnabled(not busy)
         self.model_combo.setEnabled(not busy)
+        self.engine_combo.setEnabled(not busy)
         self.lang_combo.setEnabled(not busy)
         self.lang_suffix_cb.setEnabled(not busy)
         self.count_label.setText(f"Видео: {self.video_list.count()}")

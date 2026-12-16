@@ -14,6 +14,8 @@
 (`python -m pip install -r requirements.txt`). Зависимости whisper
 (`numpy`, `torch`, `openai-whisper`) в него не входят — они ставятся
 в отдельное окружение с whisper/torch (путь задаётся `WHISPER_PYTHON`).
+Туда же по желанию ставится `faster-whisper` (`pip install
+faster-whisper`): он даёт режим int8 и заметно меньше видеопамяти.
 Есть локальное окружение `.venv` (Python 3.14) и кэш `.ruff_cache`.
 
 ## Структура
@@ -30,7 +32,7 @@
 | `unicode_escape.py` | Декодирование `\uXXXX`-последовательностей. |
 | `pdf_image_extractor.py` | Извлечение изображений из PDF (PyMuPDF, очередь заданий). |
 | `images_to_pdf.py` | Склейка изображений в PDF, сжатие, подгонка под A4. |
-| `video_to_srt.py` | GUI для Whisper: видео → `.srt` (ffmpeg + whisper). |
+| `video_to_srt.py` | GUI для Whisper: видео → `.srt` (ffmpeg; движки faster-whisper или openai-whisper). |
 | `adb_commands.py` | Запуск adb-команд на Android-устройстве: выбор устройства, сохранённые команды. |
 | `download_counter.py` | Скачивание файлов по ссылке со счётчиком (`{n}` или последнее число в адресе). |
 | `links_downloader.py` | Скачивание файлов по нескольким ссылкам (по одной на строку). |
@@ -133,8 +135,14 @@ video_to_srt = --add-data "_whisper_worker.py:."
   иначе считает на процессоре; нехватка памяти при загрузке или
   распознавании тоже переводит модель на процессор. fp16 включается
   только на RTX/Ampere+ — на GTX 1650 он даёт испорченный текст.
-  Модели скачиваются в `~/.cache/whisper` при первом выборе; без сети
-  доступны только уже скачанные (GUI показывает это до запуска).
+  faster-whisper считает в int8, поэтому на той же карте помещаются
+  medium и large-v3; `int8_float16` включается только на RTX/Ampere+,
+  на GTX 16xx он тоже даёт мусор. CTranslate2 ищет cuBLAS/cuDNN по
+  имени, поэтому воркер предварительно подгружает их из пакетов torch
+  (`preload_cuda_libs`); без этого запуск на видеокарте падает.
+  Модели openai-whisper качаются в `~/.cache/whisper`, модели
+  faster-whisper — в `~/.cache/huggingface`; без сети доступны только
+  уже скачанные (GUI показывает это до запуска).
 - Для `video_to_srt.py` в `build.conf` обязателен
   `--add-data "_whisper_worker.py:."`, иначе воркер не попадёт в бандл.
 - Пути к данным внутри PyInstaller-сборки ищутся через `sys._MEIPASS`
