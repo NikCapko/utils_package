@@ -250,7 +250,7 @@ class MainWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Видео → Субтитры (Whisper)")
-        self.resize(720, 820)
+        self.resize(720, 850)
 
         self.proc: QProcess | None = None
         self.pid = 0
